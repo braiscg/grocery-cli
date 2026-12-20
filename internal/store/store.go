@@ -9,6 +9,10 @@ import "errors"
 // (e.g. an SSR-scraped store without a product-detail path yet).
 var ErrUnsupported = errors.New("not supported for this store yet")
 
+// ErrBlocked is returned (wrapped) by an adapter when the store refused the
+// request or answered with a challenge. Callers must stop querying that store.
+var ErrBlocked = errors.New("store blocked the request")
+
 // Hit is one product in a search or category listing.
 type Hit struct {
 	ID           string  `json:"id"`

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"html"
 	"math"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -14,39 +13,22 @@ import (
 	"github.com/jgalea/grocery-cli/internal/store"
 )
 
-// page is one parsed result page: the shop its prices belong to (empty when
-// the page does not say) and its products.
-type page struct {
-	shop string
-	hits []store.Hit
-}
-
-// firstPage is the server-rendered search page, which also carries the total
-// result count and the loadpage URL for the next pages.
-type firstPage struct {
-	page
-	total   int
-	nextURL string
-}
-
 var (
-	// Attribute values come double-quoted in the HTML page and single-quoted in
-	// the loadpage JSON, so every pattern accepts both.
 	countRe    = regexp.MustCompile(`class=["']product-lineal-title["'][^>]*>((?s:.{0,400}?))</h1>`)
 	countNumRe = regexp.MustCompile(`\((\d+)\)\s*$`)
-	pageNumRe  = regexp.MustCompile(`class=["']pageNumber["']\s+page=["'](\d+)["']`)
+	// tileRe matches a product tile's container. Placeholder containers for ads
+	// share product-item-lineal but carry no item-type-N class.
+	tileRe = regexp.MustCompile(`<div\s+class=["'][^"']*\bproduct-item-lineal\b[^"']*\bitem-type-\d+\b[^"']*["']`)
 	// anchorRe matches an <a> opening tag whose quoted attributes may hold '>'.
-	anchorRe  = regexp.MustCompile(`<a\s(?:[^>"']|"[^"]*"|'[^']*')*>`)
-	classRe   = regexp.MustCompile(`\sclass=(?:"([^"]*)"|'([^']*)')`)
-	metricsRe = regexp.MustCompile(`\sdata-metrics=(?:"([^"]*)"|'([^']*)')`)
-	hrefRe    = regexp.MustCompile(`\shref=(?:"([^"]*)"|'([^']*)')`)
-	priceRe   = regexp.MustCompile(`class=["']price-offer-now["']>\s*([0-9.]+,[0-9]{2})\s*<`)
-	shopRe    = regexp.MustCompile(`"shopRef"\s*:\s*"([^"]+)"`)
-	nextRe    = regexp.MustCompile(`"(https://supermercado\.eroski\.es(?::443)?/es/[^"\s]*:loadpage\?[^"\s]*)"`)
+	anchorRe   = regexp.MustCompile(`<a\s(?:[^>"']|"[^"]*"|'[^']*')*>`)
+	classRe    = regexp.MustCompile(`\sclass=(?:"([^"]*)"|'([^']*)')`)
+	metricsRe  = regexp.MustCompile(`\sdata-metrics=(?:"([^"]*)"|'([^']*)')`)
+	hrefRe     = regexp.MustCompile(`\shref=(?:"([^"]*)"|'([^']*)')`)
+	priceNowRe = regexp.MustCompile(`class=["']price-offer-now["']>\s*([0-9.]+,[0-9]{2})\s*<`)
+	priceWasRe = regexp.MustCompile(`class=["']price-before["']>([^<]*)<`)
 )
 
 const (
-	tileStart = "product-item-lineal"
 	titleLink = "product-title-link"
 	addForm   = "toAddProduct"
 )
@@ -70,76 +52,50 @@ func markup(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrMarkupChanged, fmt.Sprintf(format, args...))
 }
 
-func parseFirstPage(body []byte) (firstPage, error) {
+// parseFirstPage reads the server-rendered first result page. The result count,
+// the tile containers and the title links must agree, so a tile whose markup
+// changed is an error rather than a missing product.
+func parseFirstPage(body []byte) ([]store.Hit, error) {
 	doc := string(body)
 	m := countRe.FindStringSubmatch(doc)
 	if m == nil {
-		return firstPage{}, markup("no result count header")
+		return nil, markup("no result count header")
 	}
 	n := countNumRe.FindStringSubmatch(strings.TrimSpace(m[1]))
 	if n == nil {
-		return firstPage{}, markup("result count header without a number")
+		return nil, markup("result count header without a number")
 	}
 	total, _ := strconv.Atoi(n[1])
-	fp := firstPage{total: total}
-	if total == 0 {
-		return fp, nil
+
+	starts := tileRe.FindAllStringIndex(doc, -1)
+	links := len(titleLinks(doc))
+	switch {
+	case links != len(starts):
+		return nil, markup("%d product tiles but %d title links", len(starts), links)
+	case total > 0 && len(starts) == 0:
+		return nil, markup("count says %d results but the page has no tiles", total)
+	case len(starts) > total:
+		return nil, markup("count says %d results but the page has %d tiles", total, len(starts))
 	}
-	p, err := parsePage(doc, 0)
-	if err != nil {
-		return firstPage{}, err
-	}
-	fp.page = p
-	if next := nextRe.FindStringSubmatch(doc); next != nil {
-		fp.nextURL, err = loadpageURL(next[1])
-		if err != nil {
-			return firstPage{}, err
+
+	hits := make([]store.Hit, 0, len(starts))
+	seen := make(map[string]bool)
+	for i, s := range starts {
+		end := len(doc)
+		if i+1 < len(starts) {
+			end = starts[i+1][0]
 		}
+		h, err := parseTile(doc[s[0]:end])
+		if err != nil {
+			return nil, err
+		}
+		if seen[h.ID] {
+			return nil, markup("product %s appears twice", h.ID)
+		}
+		seen[h.ID] = true
+		hits = append(hits, h)
 	}
-	return fp, nil
-}
-
-// decodeNextPage unwraps the JSON envelope Tapestry returns for loadpage.
-func decodeNextPage(body []byte) (string, error) {
-	var env struct {
-		Content  *string         `json:"content"`
-		Tapestry json.RawMessage `json:"_tapestry"`
-	}
-	if err := json.Unmarshal(body, &env); err != nil || env.Content == nil {
-		return "", fmt.Errorf("%w: next page is not a Tapestry zone update", ErrMarkupChanged)
-	}
-	return *env.Content + string(env.Tapestry), nil
-}
-
-func parseNextPage(body []byte, want int) (page, error) {
-	doc, err := decodeNextPage(body)
-	if err != nil {
-		return page{}, err
-	}
-	return parsePage(doc, want)
-}
-
-// parsePage reads one page that must hold products and be page number want.
-func parsePage(doc string, want int) (page, error) {
-	pn := pageNumRe.FindStringSubmatch(doc)
-	if pn == nil {
-		return page{}, markup("no pageNumber marker")
-	}
-	if got, _ := strconv.Atoi(pn[1]); got != want {
-		return page{}, markup("got page %d, expected page %d", got, want)
-	}
-	hits, err := parseTiles(doc)
-	if err != nil {
-		return page{}, err
-	}
-	if len(hits) == 0 {
-		return page{}, markup("page %d has no product tiles", want)
-	}
-	shop, err := parseShop(doc)
-	if err != nil {
-		return page{}, err
-	}
-	return page{shop: shop, hits: hits}, nil
+	return hits, nil
 }
 
 // metrics mirrors the GA4 select_item payload Eroski embeds per product tile.
@@ -155,32 +111,16 @@ type metrics struct {
 	} `json:"ecommerce"`
 }
 
-// parseTiles reads every product tile. A tile runs from its title link to the
-// next tile container; its visible price and add form sit in that span.
-func parseTiles(doc string) ([]store.Hit, error) {
-	var hits []store.Hit
-	for _, loc := range anchorRe.FindAllStringIndex(doc, -1) {
-		tag := doc[loc[0]:loc[1]]
-		if !hasClass(attr(classRe, tag), titleLink) {
-			continue
-		}
-		rest := doc[loc[1]:]
-		if end := strings.Index(rest, tileStart); end >= 0 {
-			rest = rest[:end]
-		}
-		h, err := parseTile(tag, rest)
-		if err != nil {
-			return nil, err
-		}
-		hits = append(hits, h)
+// parseTile reads one tile container.
+func parseTile(tile string) (store.Hit, error) {
+	tags := titleLinks(tile)
+	if len(tags) != 1 {
+		return store.Hit{}, markup("tile has %d title links", len(tags))
 	}
-	return hits, nil
-}
+	tag := tags[0]
 
-func parseTile(tag, body string) (store.Hit, error) {
 	var mt metrics
-	raw := attr(metricsRe, tag)
-	if err := json.Unmarshal([]byte(html.UnescapeString(raw)), &mt); err != nil {
+	if err := json.Unmarshal([]byte(html.UnescapeString(attr(metricsRe, tag))), &mt); err != nil {
 		return store.Hit{}, markup("tile metrics are not JSON: %v", err)
 	}
 	if len(mt.Ecommerce.Items) != 1 {
@@ -196,15 +136,19 @@ func parseTile(tag, body string) (store.Hit, error) {
 		cur = "EUR"
 	}
 
-	m := priceRe.FindStringSubmatch(body)
-	if m == nil {
+	now := priceNowRe.FindStringSubmatch(tile)
+	was := priceWasRe.FindStringSubmatch(tile)
+	if now == nil || was == nil {
 		return store.Hit{}, markup("product %s has no visible price", it.ID)
 	}
-	shown, err := parseEuro(m[1])
+	shown, err := parseEuro(now[1])
 	if err != nil {
-		return store.Hit{}, markup("product %s visible price %q: %v", it.ID, m[1], err)
+		return store.Hit{}, markup("product %s visible price %q: %v", it.ID, now[1], err)
 	}
-	if math.Abs(shown-it.Price) > 0.005 {
+	// The archived pages only show tiles without a previous price, where the
+	// visible and analytics prices always agree. Offer tiles are unverified, so
+	// they keep the visible price without the cross-check.
+	if strings.TrimSpace(was[1]) == "" && math.Abs(shown-it.Price) > 0.005 {
 		return store.Hit{}, markup("product %s shows %.2f but metrics say %.2f", it.ID, shown, it.Price)
 	}
 
@@ -214,34 +158,34 @@ func parseTile(tag, body string) (store.Hit, error) {
 		Price:     shown,
 		Currency:  cur,
 		Brand:     strings.TrimSpace(it.Brand),
-		Available: strings.Contains(body, addForm),
+		Available: hasAddForm(tile, it.ID),
 		URL:       html.UnescapeString(attr(hrefRe, tag)),
 	}, nil
 }
 
-// parseShop returns the single shopRef the page's add buttons are bound to.
-func parseShop(doc string) (string, error) {
-	shop := ""
-	for _, m := range shopRe.FindAllStringSubmatch(doc, -1) {
-		switch {
-		case shop == "":
-			shop = m[1]
-		case shop != m[1]:
-			return "", markup("page mixes shops %s and %s", shop, m[1])
-		}
+// hasAddForm reports whether the tile holds the "Añadir" form bound to this
+// product: the add-product block with id item-list-<id> and, before its form
+// closes, the add control. Anything else is unknown stock, so not available.
+func hasAddForm(tile, id string) bool {
+	re := regexp.MustCompile(`id=["']item-list-` + regexp.QuoteMeta(id) + `["']`)
+	loc := re.FindStringIndex(tile)
+	if loc == nil {
+		return false
 	}
-	return shop, nil
+	rest := tile[loc[1]:]
+	end := strings.Index(rest, "</form>")
+	return end >= 0 && strings.Contains(rest[:end], addForm)
 }
 
-// loadpageURL decodes the next-page URL found in a script and checks it stays
-// on Eroski's host.
-func loadpageURL(raw string) (string, error) {
-	s := strings.NewReplacer(`\u0026`, "&", `\/`, "/", "&amp;", "&").Replace(raw)
-	u, err := url.Parse(s)
-	if err != nil || u.Scheme != "https" || u.Hostname() != host {
-		return "", markup("unexpected next-page URL %q", raw)
+func titleLinks(doc string) []string {
+	var tags []string
+	for _, loc := range anchorRe.FindAllStringIndex(doc, -1) {
+		tag := doc[loc[0]:loc[1]]
+		if hasClass(attr(classRe, tag), titleLink) {
+			tags = append(tags, tag)
+		}
 	}
-	return u.String(), nil
+	return tags
 }
 
 func attr(re *regexp.Regexp, tag string) string {

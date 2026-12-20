@@ -3,61 +3,61 @@ package eroski
 import (
 	"errors"
 	"net/http"
-	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jgalea/grocery-cli/internal/store"
 )
 
-// route is one canned answer, keyed by the request path Eroski would see.
+// route is one canned answer. A non-empty location makes it a redirect.
 type route struct {
-	status int
-	body   string
+	status   int
+	body     string
+	location string
 }
 
-// fakeEroski serves canned pages for supermercado.eroski.es. The loadpage
-// answers are consumed in order, mimicking Tapestry's per-session paging.
+// fakeEroski serves canned answers for supermercado.eroski.es, in order.
 type fakeEroski struct {
-	t         *testing.T
-	search    route
-	loadpages []route
-	requests  []*http.Request
-	slept     time.Duration
+	t        *testing.T
+	routes   []route
+	requests []*http.Request
+	gate     *gate
+	slept    time.Duration
 }
 
-func (f *fakeEroski) client(shop string) *Client {
+func newFake(t *testing.T, routes ...route) *fakeEroski {
+	f := &fakeEroski{t: t, routes: routes}
+	clock := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	f.gate = &gate{
+		now:   func() time.Time { return clock },
+		sleep: func(d time.Duration) { f.slept += d; clock = clock.Add(d) },
+	}
+	return f
+}
+
+func (f *fakeEroski) client() *Client {
 	f.t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	f.t.Cleanup(srv.Close)
 	target, _ := url.Parse(srv.URL)
-	jar, _ := cookiejar.New(nil)
-	hc := &http.Client{Jar: jar, Transport: rewrite{target}}
-	clock := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
-	now := func() time.Time { return clock }
-	sleep := func(d time.Duration) { f.slept += d; clock = clock.Add(d) }
-	return newClient("eroski", shop, nil, hc, now, sleep)
+	return newClient("eroski", &http.Client{Transport: rewrite{target}}, f.gate)
 }
 
 func (f *fakeEroski) serve(w http.ResponseWriter, r *http.Request) {
 	f.requests = append(f.requests, r)
-	var rt route
-	switch {
-	case r.URL.Path == "/es/search/results/":
-		rt = f.search
-		http.SetCookie(w, &http.Cookie{Name: "JSESSIONID", Value: "test", Path: "/"})
-	case strings.HasSuffix(r.URL.Path, ":loadpage"):
-		if _, err := r.Cookie("JSESSIONID"); err != nil {
-			f.t.Errorf("loadpage without the session cookie from the search page")
-		}
-		if len(f.loadpages) == 0 {
-			f.t.Fatalf("unexpected extra loadpage request")
-		}
-		rt, f.loadpages = f.loadpages[0], f.loadpages[1:]
-	default:
-		f.t.Fatalf("unexpected request %s", r.URL)
+	if len(f.routes) == 0 {
+		f.t.Errorf("unexpected request %s", r.URL)
+		w.WriteHeader(http.StatusTeapot)
+		return
+	}
+	rt := f.routes[0]
+	f.routes = f.routes[1:]
+	if rt.location != "" {
+		w.Header().Set("Location", rt.location)
 	}
 	if rt.status == 0 {
 		rt.status = http.StatusOK
@@ -66,7 +66,8 @@ func (f *fakeEroski) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(rt.body))
 }
 
-// rewrite sends every request to the test server, keeping path and query.
+// rewrite sends Eroski requests to the test server and refuses any other host,
+// so no test can reach the network.
 type rewrite struct{ target *url.URL }
 
 func (rw rewrite) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -87,22 +88,9 @@ func fixture(t *testing.T, name string) string {
 	return string(b)
 }
 
-func ids(t *testing.T, c *Client, limit int) []string {
-	t.Helper()
-	hits, err := c.Search("vinagre", limit, false)
-	if err != nil {
-		t.Fatalf("Search: %v", err)
-	}
-	var out []string
-	for _, h := range hits {
-		out = append(out, h.ID)
-	}
-	return out
-}
-
 func TestSearchFirstPage(t *testing.T) {
-	f := &fakeEroski{t: t, search: route{body: fixture(t, "search_page0.html")}}
-	hits, err := f.client("157").Search("vinagre", 3, false)
+	f := newFake(t, route{body: fixture(t, "search_page0.html")})
+	hits, err := f.client().Search("vinagre", 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,96 +108,67 @@ func TestSearchFirstPage(t *testing.T) {
 	}
 }
 
-func TestSearchPaginates(t *testing.T) {
-	f := &fakeEroski{t: t,
-		search:    route{body: fixture(t, "search_page0.html")},
-		loadpages: []route{{body: fixture(t, "search_page1.json")}},
-	}
-	got := strings.Join(ids(t, f.client("157"), 5), ",")
-	if want := "318410,302497,26202846,26204800,17972332"; got != want {
-		t.Fatalf("ids = %s, want %s", got, want)
-	}
-	if lp := f.requests[1]; lp.URL.Path != "/es/search/results:loadpage" || lp.URL.Query().Get("q") != "vinagre" ||
-		lp.Header.Get("X-Requested-With") != "XMLHttpRequest" {
-		t.Fatalf("loadpage request = %s %v", lp.URL, lp.Header)
+func TestSearchLimit(t *testing.T) {
+	f := newFake(t, route{body: fixture(t, "search_page0.html")})
+	hits, err := f.client().Search("vinagre", 2, false)
+	if err != nil || len(hits) != 2 {
+		t.Fatalf("hits=%d err=%v, want 2", len(hits), err)
 	}
 }
 
-func TestSearchKeepsOneRequestPerSecond(t *testing.T) {
-	f := &fakeEroski{t: t, search: route{body: fixture(t, "search_page0.html")},
-		loadpages: []route{{body: fixture(t, "search_page1.json")}}}
-	ids(t, f.client("157"), 5)
-	if f.slept != time.Second {
-		t.Fatalf("slept %v between two requests, want 1s", f.slept)
-	}
-}
-
-func TestSearchStopsAtMaxPages(t *testing.T) {
-	page0 := fixture(t, "search_page0.html")
-	page1 := fixture(t, "search_page1.json")
-	var pages []route
-	for n := 1; n < maxPages; n++ {
-		body := strings.Replace(page1, "page='1'", "page='"+string(rune('0'+n))+"'", 1)
-		// Fresh ids per page so every page adds products.
-		body = strings.NewReplacer("26204800", "9"+string(rune('0'+n))+"1", "17972332", "9"+string(rune('0'+n))+"2", "8381881", "9"+string(rune('0'+n))+"3").Replace(body)
-		pages = append(pages, route{body: body})
-	}
-	f := &fakeEroski{t: t, search: route{body: page0}, loadpages: pages}
-	if got := len(ids(t, f.client("157"), 1000)); got != 3*maxPages {
-		t.Fatalf("got %d hits, want %d", got, 3*maxPages)
-	}
-	if len(f.requests) != maxPages {
-		t.Fatalf("made %d requests, want %d", len(f.requests), maxPages)
+func TestSearchZeroResults(t *testing.T) {
+	f := newFake(t, route{body: fixture(t, "search_empty.html")})
+	hits, err := f.client().Search("xyzzy", 5, false)
+	if err != nil || hits == nil || len(hits) != 0 {
+		t.Fatalf("hits=%v err=%v, want empty and no error", hits, err)
 	}
 }
 
 func TestSearchErrors(t *testing.T) {
 	page0 := fixture(t, "search_page0.html")
-	page1 := fixture(t, "search_page1.json")
-	captcha := fixture(t, "captcha.html")
+	empty := fixture(t, "search_empty.html")
+	// secondTile is the second product's title link, to break one tile only.
+	const secondTile = `<a class="product-title-link" data-metrics="{&quot;event&quot;:&quot;select_item&quot;,&quot;ecommerce&quot;:{&quot;currency&quot;:&quot;EUR&quot;,&quot;items&quot;:[{&quot;price&quot;:1.28`
+	if !strings.Contains(page0, secondTile) {
+		t.Fatal("fixture changed: second tile's title link not found")
+	}
 	cases := []struct {
-		name      string
-		search    route
-		loadpages []route
-		shop      string
-		want      error
-		status    int
+		name   string
+		routes []route
+		want   error
+		status int
 	}{
-		{name: "http 500", search: route{status: 500, body: "oops"}, status: 500},
-		{name: "http 404", search: route{status: 404}, status: 404},
-		{name: "http 403 blocks", search: route{status: 403}, want: ErrBlocked, status: 403},
-		{name: "http 429 blocks", search: route{status: 429}, want: ErrBlocked, status: 429},
-		{name: "captcha with 200", search: route{body: captcha}, want: ErrBlocked},
-		{name: "captcha on next page", search: route{body: page0}, loadpages: []route{{body: captcha}}, want: ErrBlocked},
-		{name: "http 500 on next page", search: route{body: page0}, loadpages: []route{{status: 500}}, status: 500},
+		{name: "http 500", routes: []route{{status: 500, body: "oops"}}, status: 500},
+		{name: "http 404", routes: []route{{status: 404}}, status: 404},
+		{name: "http 403", routes: []route{{status: 403}}, want: store.ErrBlocked, status: 403},
+		{name: "http 429", routes: []route{{status: 429}}, want: store.ErrBlocked, status: 429},
+		{name: "captcha with 200", routes: []route{{body: fixture(t, "captcha.html")}}, want: store.ErrBlocked},
 
-		{name: "title link renamed", search: route{body: strings.ReplaceAll(page0, `class="product-title-link"`, `class="product-name-link"`)}, want: ErrMarkupChanged},
-		{name: "count header gone", search: route{body: strings.Replace(page0, "product-lineal-title", "lineal-title", 1)}, want: ErrMarkupChanged},
-		{name: "count header without number", search: route{body: strings.Replace(page0, " (68)</h1>", "</h1>", 1)}, want: ErrMarkupChanged},
-		{name: "metrics attribute gone", search: route{body: strings.ReplaceAll(page0, "data-metrics=", "data-analytics=")}, want: ErrMarkupChanged},
-		{name: "metrics not JSON", search: route{body: strings.Replace(page0, "{&quot;event&quot;", "{event", 1)}, want: ErrMarkupChanged},
-		{name: "visible price gone", search: route{body: strings.Replace(page0, `class="price-offer-now"`, `class="price-now-v2"`, 1)}, want: ErrMarkupChanged},
-		{name: "visible price disagrees", search: route{body: strings.Replace(page0, "> 0,65<", "> 0,75<", 1)}, want: ErrMarkupChanged},
-		{name: "page marker gone", search: route{body: strings.Replace(page0, `class="pageNumber"`, `class="pager"`, 1)}, want: ErrMarkupChanged},
-		{name: "next page not JSON", search: route{body: page0}, loadpages: []route{{body: "<html>full page</html>"}}, want: ErrMarkupChanged},
-		{name: "next page out of order", search: route{body: page0}, loadpages: []route{{body: strings.Replace(page1, "page='1'", "page='0'", 1)}}, want: ErrMarkupChanged},
-		{name: "next page repeats products", search: route{body: page0}, loadpages: []route{{body: strings.NewReplacer("26204800", "318410", "17972332", "302497", "8381881", "26202846").Replace(page1)}}, want: ErrMarkupChanged},
-		{name: "next page link gone", search: route{body: strings.Replace(page0, ":loadpage?", ":load?", 1)}, want: ErrMarkupChanged},
-		{name: "next page link off host", search: route{body: strings.Replace(page0, "https://supermercado.eroski.es:443/es/search/results:loadpage", "https://supermercado.eroski.es.evil.example/es/search/results:loadpage", 1)}, want: ErrMarkupChanged},
+		{name: "every title link renamed", routes: []route{{body: strings.ReplaceAll(page0, `class="product-title-link"`, `class="product-name-link"`)}}, want: ErrMarkupChanged},
+		{name: "one title link renamed", routes: []route{{body: strings.Replace(page0, secondTile, strings.Replace(secondTile, "product-title-link", "product-name-link", 1), 1)}}, want: ErrMarkupChanged},
+		{name: "one tile container renamed", routes: []route{{body: strings.Replace(page0, "product-item-lineal item-type-1", "product-card item-type-1", 1)}}, want: ErrMarkupChanged},
+		{name: "count header gone", routes: []route{{body: strings.Replace(page0, "product-lineal-title", "lineal-title", 1)}}, want: ErrMarkupChanged},
+		{name: "count header without number", routes: []route{{body: strings.Replace(page0, " (68)</h1>", "</h1>", 1)}}, want: ErrMarkupChanged},
+		{name: "count below tiles", routes: []route{{body: strings.Replace(page0, " (68)</h1>", " (2)</h1>", 1)}}, want: ErrMarkupChanged},
+		{name: "count zero with tiles", routes: []route{{body: strings.Replace(page0, " (68)</h1>", " (0)</h1>", 1)}}, want: ErrMarkupChanged},
+		{name: "count without tiles", routes: []route{{body: strings.Replace(empty, " (0)</h1>", " (12)</h1>", 1)}}, want: ErrMarkupChanged},
+		{name: "metrics attribute gone", routes: []route{{body: strings.ReplaceAll(page0, "data-metrics=", "data-analytics=")}}, want: ErrMarkupChanged},
+		{name: "metrics not JSON", routes: []route{{body: strings.Replace(page0, "{&quot;event&quot;", "{event", 1)}}, want: ErrMarkupChanged},
+		{name: "visible price gone", routes: []route{{body: strings.Replace(page0, `class="price-offer-now"`, `class="price-now-v2"`, 1)}}, want: ErrMarkupChanged},
+		{name: "previous price gone", routes: []route{{body: strings.Replace(page0, `class="price-before"`, `class="price-old"`, 1)}}, want: ErrMarkupChanged},
+		{name: "visible price disagrees", routes: []route{{body: strings.Replace(page0, "> 0,65<", "> 0,75<", 1)}}, want: ErrMarkupChanged},
+		{name: "duplicate product", routes: []route{{body: strings.ReplaceAll(page0, "302497", "318410")}}, want: ErrMarkupChanged},
 
-		{name: "other shop", search: route{body: page0}, shop: "999", want: ErrWrongZone},
-		{name: "shop unknown", search: route{body: strings.ReplaceAll(page0, `"shopRef"`, `"storeRef"`)}, shop: "157", want: ErrWrongZone},
-		{name: "next page from other shop", search: route{body: page0}, loadpages: []route{{body: strings.ReplaceAll(page1, `"shopRef": "157"`, `"shopRef": "42"`)}}, shop: "157", want: ErrWrongZone},
-		{name: "page mixes shops", search: route{body: strings.Replace(page0, `"shopRef":"157"`, `"shopRef":"42"`, 1)}, want: ErrMarkupChanged},
+		{name: "redirect off host", routes: []route{{status: 302, location: "https://example.com/"}}},
+		{name: "redirect loop", routes: []route{
+			{status: 302, location: "/es/search/results/?q=a"}, {status: 302, location: "/es/search/results/?q=b"},
+			{status: 302, location: "/es/search/results/?q=c"}, {status: 302, location: "/es/search/results/?q=d"},
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			shop := tc.shop
-			if shop == "" {
-				shop = "157"
-			}
-			f := &fakeEroski{t: t, search: tc.search, loadpages: tc.loadpages}
-			hits, err := f.client(shop).Search("vinagre", 5, false)
+			f := newFake(t, tc.routes...)
+			hits, err := f.client().Search("vinagre", 5, false)
 			if err == nil {
 				t.Fatalf("got %d hits and no error", len(hits))
 			}
@@ -229,40 +188,84 @@ func TestSearchErrors(t *testing.T) {
 	}
 }
 
-func TestSearchUnknownStockIsNotAvailable(t *testing.T) {
+func TestSearchOfferKeepsVisiblePriceWithoutCrossCheck(t *testing.T) {
 	page0 := fixture(t, "search_page0.html")
-	// Drop the "Añadir" form from the first tile only.
-	noAdd := strings.Replace(page0, `class="update toAddProduct"`, `class="update"`, 1)
-	f := &fakeEroski{t: t, search: route{body: noAdd}}
-	hits, err := f.client("157").Search("vinagre", 3, false)
+	// First tile on offer: a previous price, and a visible price the analytics
+	// payload does not repeat. No archived page shows this case.
+	offer := strings.Replace(page0, `<span class="price-before"></span>`, `<span class="price-before">0,80</span>`, 1)
+	offer = strings.Replace(offer, "> 0,65<", "> 0,59<", 1)
+	f := newFake(t, route{body: offer})
+	hits, err := f.client().Search("vinagre", 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hits[0].Available {
-		t.Fatalf("tile without add form reported available: %+v", hits[0])
-	}
-	if !hits[1].Available || !hits[2].Available {
-		t.Fatalf("tiles with add form reported unavailable: %+v", hits[1:])
+	if hits[0].Price != 0.59 {
+		t.Fatalf("offer price = %v, want the visible 0.59", hits[0].Price)
 	}
 }
 
-func TestSearchZeroResults(t *testing.T) {
-	f := &fakeEroski{t: t, search: route{body: fixture(t, "search_empty.html")}}
-	hits, err := f.client("157").Search("xyzzy", 5, false)
-	if err != nil || hits == nil || len(hits) != 0 {
-		t.Fatalf("hits=%v err=%v, want empty and no error", hits, err)
+func TestSearchStockOnlyFromTheTilesOwnForm(t *testing.T) {
+	page0 := fixture(t, "search_page0.html")
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"add control gone", strings.Replace(page0, `class="update toAddProduct"`, `class="update"`, 1)},
+		{"add block bound to another product", strings.Replace(page0, `id="item-list-318410"`, `id="item-list-999"`, 1)},
+		{"add block gone", strings.Replace(page0, `id="item-list-318410"`, `id="item-list"`, 1)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t, route{body: tc.body})
+			hits, err := f.client().Search("vinagre", 0, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hits[0].Available {
+				t.Fatalf("first tile reported available: %+v", hits[0])
+			}
+			if !hits[1].Available || !hits[2].Available {
+				t.Fatalf("other tiles lost their stock: %+v", hits[1:])
+			}
+		})
 	}
 }
 
-func TestSearchWithoutConfiguredShopAcceptsGuestZone(t *testing.T) {
-	f := &fakeEroski{t: t, search: route{body: fixture(t, "search_page0.html")}}
-	c := f.client("")
-	var logged []string
-	c.logf = func(format string, args ...any) { logged = append(logged, format) }
-	if got := len(ids(t, c, 3)); got != 3 {
-		t.Fatalf("got %d hits", got)
+func TestBlockStopsLaterRequests(t *testing.T) {
+	f := newFake(t, route{status: 403})
+	c := f.client()
+	if _, err := c.Search("vinagre", 0, false); !errors.Is(err, store.ErrBlocked) {
+		t.Fatalf("first err = %v", err)
 	}
-	if len(logged) == 0 {
-		t.Fatalf("no warning that prices are for the guest shop")
+	// A new client shares the gate, as each CLI or MCP call builds its own.
+	other := newClient("eroski", &http.Client{Transport: c.http.Transport}, f.gate)
+	for _, cl := range []*Client{c, other} {
+		if _, err := cl.Search("leche", 0, false); !errors.Is(err, store.ErrBlocked) {
+			t.Fatalf("later err = %v, want ErrBlocked", err)
+		}
+	}
+	if len(f.requests) != 1 {
+		t.Fatalf("made %d requests after a block, want only the first", len(f.requests))
+	}
+}
+
+func TestOneRequestPerSecondIncludingRedirects(t *testing.T) {
+	page0 := fixture(t, "search_page0.html")
+	f := newFake(t,
+		route{status: 302, location: "/es/search/results/?q=vinagre&x=1"},
+		route{body: page0},
+		route{body: page0},
+	)
+	c := f.client()
+	for _, term := range []string{"vinagre", "vinagre"} {
+		if _, err := c.Search(term, 0, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.requests) != 3 {
+		t.Fatalf("made %d requests, want 3", len(f.requests))
+	}
+	if f.slept != 2*time.Second {
+		t.Fatalf("slept %v across 3 requests, want 2s", f.slept)
 	}
 }

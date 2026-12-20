@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/jgalea/grocery-cli/internal/match"
 	"github.com/jgalea/grocery-cli/internal/registry"
+	"github.com/jgalea/grocery-cli/internal/store"
 )
 
 // cmdCompare prices one shopping list across several stores and ranks them by
@@ -42,6 +44,7 @@ func cmdCompare(args []string) error {
 		PerUnit  float64 `json:"perUnit,omitempty"`
 		UnitName string  `json:"unitName,omitempty"` // kg | L | each
 		Found    bool    `json:"found"`
+		Err      string  `json:"error,omitempty"`
 	}
 	type storeResult struct {
 		Store      string       `json:"store"`
@@ -68,15 +71,16 @@ func cmdCompare(args []string) error {
 				results[i] = r
 				return
 			}
-			for _, t := range terms {
-				hits, e := st.Search(t, *limit, *eco)
-				if e != nil || len(hits) == 0 {
-					r.Detail = append(r.Detail, itemResult{Term: t, Found: false})
-					continue
-				}
-				h, ok := match.Select(t, hits)
-				if !ok {
-					r.Detail = append(r.Detail, itemResult{Term: t, Found: false})
+			found, err := searchTerms(st, terms, *limit, *eco)
+			if err != nil {
+				r.Err = err.Error()
+				results[i] = r
+				return
+			}
+			for _, f := range found {
+				t, h := f.Term, f.Hit
+				if !f.Found {
+					r.Detail = append(r.Detail, itemResult{Term: t, Found: false, Err: errText(f.Err)})
 					continue
 				}
 				if h.Currency != "" {
@@ -119,10 +123,23 @@ func cmdCompare(args []string) error {
 		if r.Found < r.Items {
 			flag = fmt.Sprintf("  (missing %d)", r.Items-r.Found)
 		}
+		failed := 0
+		for _, it := range r.Detail {
+			if it.Err != "" {
+				failed++
+			}
+		}
+		if failed > 0 {
+			flag += fmt.Sprintf("  (%s failed, see --detail)", plural(failed, "search", "searches"))
+		}
 		fmt.Printf("  %-16s %8s%s   %d/%d items%s\n", r.Store, r.Total, currencySymbol(r.Currency), r.Found, r.Items, flag)
 		if *detail {
 			for _, it := range r.Detail {
 				if !it.Found {
+					if it.Err != "" {
+						fmt.Printf("      %-14s → (error: %s)\n", it.Term, it.Err)
+						continue
+					}
 					fmt.Printf("      %-14s → (not found)\n", it.Term)
 					continue
 				}
@@ -144,6 +161,41 @@ func cmdCompare(args []string) error {
 		fmt.Println("\nnote: stores use different currencies, so totals aren't directly comparable.")
 	}
 	return nil
+}
+
+// termResult is the best match for one shopping-list term at one store. Err
+// holds a failed search, which must not read as "not found".
+type termResult struct {
+	Term  string
+	Hit   store.Hit
+	Found bool
+	Err   error
+}
+
+// searchTerms prices each term at st. A store.ErrBlocked ends the run with that
+// error so the blocked store gets no further requests; any other error stays
+// on its term.
+func searchTerms(st store.Store, terms []string, limit int, eco bool) ([]termResult, error) {
+	out := make([]termResult, 0, len(terms))
+	for _, t := range terms {
+		hits, err := st.Search(t, limit, eco)
+		if errors.Is(err, store.ErrBlocked) {
+			return nil, err
+		}
+		r := termResult{Term: t, Err: err}
+		if err == nil {
+			r.Hit, r.Found = match.Select(t, hits)
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 func resolveStores(storesCSV, country string) ([]string, error) {
