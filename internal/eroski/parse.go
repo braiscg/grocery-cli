@@ -21,6 +21,8 @@ var (
 	tileRe = regexp.MustCompile(`<div\s+class=["'][^"']*\bproduct-item-lineal\b[^"']*\bitem-type-\d+\b[^"']*["']`)
 	// anchorRe matches an <a> opening tag whose quoted attributes may hold '>'.
 	anchorRe   = regexp.MustCompile(`<a\s(?:[^>"']|"[^"]*"|'[^']*')*>`)
+	divRe      = regexp.MustCompile(`<div\s(?:[^>"']|"[^"]*"|'[^']*')*>`)
+	idRe       = regexp.MustCompile(`\sid=(?:"([^"]*)"|'([^']*)')`)
 	classRe    = regexp.MustCompile(`\sclass=(?:"([^"]*)"|'([^']*)')`)
 	metricsRe  = regexp.MustCompile(`\sdata-metrics=(?:"([^"]*)"|'([^']*)')`)
 	hrefRe     = regexp.MustCompile(`\shref=(?:"([^"]*)"|'([^']*)')`)
@@ -29,8 +31,9 @@ var (
 )
 
 const (
-	titleLink = "product-title-link"
-	addForm   = "toAddProduct"
+	titleLink  = "product-title-link"
+	addBlock   = "add-product-btn"
+	addControl = "toAddProduct"
 )
 
 // challengeMarkers identify the captcha page Eroski serves with HTTP 200.
@@ -163,18 +166,33 @@ func parseTile(tile string) (store.Hit, error) {
 	}, nil
 }
 
-// hasAddForm reports whether the tile holds the "Añadir" form bound to this
-// product: the add-product block with id item-list-<id> and, before its form
-// closes, the add control. Anything else is unknown stock, so not available.
+// hasAddForm reports whether the tile offers the "Añadir" control for this
+// product. The add-product-btn block with id item-list-<id> must open directly
+// onto its form, and that form must hold exactly one <a> whose class list has
+// the token toAddProduct. Anything else is unknown stock, so not available.
 func hasAddForm(tile, id string) bool {
-	re := regexp.MustCompile(`id=["']item-list-` + regexp.QuoteMeta(id) + `["']`)
-	loc := re.FindStringIndex(tile)
-	if loc == nil {
-		return false
+	for _, loc := range divRe.FindAllStringIndex(tile, -1) {
+		tag := tile[loc[0]:loc[1]]
+		if attr(idRe, tag) != "item-list-"+id || !hasClass(attr(classRe, tag), addBlock) {
+			continue
+		}
+		rest := tile[loc[1]:]
+		if !strings.HasPrefix(rest, "<form") {
+			return false
+		}
+		end := strings.Index(rest, "</form>")
+		if end < 0 {
+			return false
+		}
+		controls := 0
+		for _, a := range anchorRe.FindAllString(rest[:end], -1) {
+			if hasClass(attr(classRe, a), addControl) {
+				controls++
+			}
+		}
+		return controls == 1
 	}
-	rest := tile[loc[1]:]
-	end := strings.Index(rest, "</form>")
-	return end >= 0 && strings.Contains(rest[:end], addForm)
+	return false
 }
 
 func titleLinks(doc string) []string {

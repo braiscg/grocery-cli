@@ -48,31 +48,42 @@ type HTTPError struct {
 func (e *HTTPError) Error() string { return fmt.Sprintf("eroski: http %d for %s", e.Status, e.URL) }
 
 // gate spaces every request to Eroski and remembers a block. One gate serves
-// the whole process, because the CLI and MCP build a new Client per call.
+// the whole process, because the CLI and MCP build a new Client per call. The
+// mutex is never held while sleeping, so a block is recorded at once and every
+// waiter re-checks it before its request goes out.
 type gate struct {
 	mu      sync.Mutex
 	now     func() time.Time
 	sleep   func(time.Duration)
-	last    time.Time
+	next    time.Time // earliest start for the next request
 	blocked error
 }
 
 var shared = &gate{now: time.Now, sleep: time.Sleep}
 
-// wait blocks until the next request may go out, or returns the earlier block.
+// wait reserves the next request slot, sleeps until it, and returns the block
+// if one was recorded before or during the sleep.
 func (g *gate) wait() error {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	if g.blocked != nil {
+		g.mu.Unlock()
 		return g.blocked
 	}
-	if !g.last.IsZero() {
-		if d := minGap - g.now().Sub(g.last); d > 0 {
-			g.sleep(d)
-		}
+	now := g.now()
+	at := now
+	if g.next.After(now) {
+		at = g.next
 	}
-	g.last = g.now()
-	return nil
+	g.next = at.Add(minGap)
+	g.mu.Unlock()
+
+	if d := at.Sub(now); d > 0 {
+		g.sleep(d)
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.blocked
 }
 
 func (g *gate) block(err error) error {
@@ -133,17 +144,20 @@ func (c *Client) fetch(u string) ([]byte, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err != nil {
-		return nil, err
-	}
-	switch {
-	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests:
+	// A refusal is known from the status line alone, before any body read.
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
 		return nil, c.gate.block(fmt.Errorf("%w: %w", store.ErrBlocked, &HTTPError{Status: resp.StatusCode, URL: u}))
-	case resp.StatusCode < 200 || resp.StatusCode >= 300:
+	}
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	// A challenge page counts whatever its status, even if the read broke off.
+	if isChallenge(body) {
+		return nil, c.gate.block(fmt.Errorf("%w: eroski answered %s with a captcha page (http %d)", store.ErrBlocked, u, resp.StatusCode))
+	}
+	if readErr != nil {
+		return nil, fmt.Errorf("eroski: reading %s: %w", u, readErr)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, &HTTPError{Status: resp.StatusCode, URL: u}
-	case isChallenge(body):
-		return nil, c.gate.block(fmt.Errorf("%w: eroski answered %s with a captcha page", store.ErrBlocked, u))
 	}
 	return body, nil
 }

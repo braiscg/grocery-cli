@@ -213,6 +213,12 @@ func TestSearchStockOnlyFromTheTilesOwnForm(t *testing.T) {
 		{"add control gone", strings.Replace(page0, `class="update toAddProduct"`, `class="update"`, 1)},
 		{"add block bound to another product", strings.Replace(page0, `id="item-list-318410"`, `id="item-list-999"`, 1)},
 		{"add block gone", strings.Replace(page0, `id="item-list-318410"`, `id="item-list"`, 1)},
+		{"lookalike class", strings.Replace(page0, `class="update toAddProduct"`, `class="update toAddProductDisabled"`, 1)},
+		{"control outside the form", strings.Replace(page0, `<a style="display: inline-block;" rel="nofollow" class="update toAddProduct">Añadir</a></form>`, `</form><a class="update toAddProduct">Añadir</a>`, 1)},
+		{"two controls", strings.Replace(page0, `class="update toAddProduct">Añadir</a>`, `class="update toAddProduct">Añadir</a><a class="toAddProduct">Añadir</a>`, 1)},
+		{"control on a span", strings.Replace(page0, `<a style="display: inline-block;" rel="nofollow" class="update toAddProduct">Añadir</a>`, `<span class="update toAddProduct">Añadir</span>`, 1)},
+		{"block without its own form", strings.Replace(page0, `id="item-list-318410"><form`, `id="item-list-318410"></div><div><form`, 1)},
+		{"id on another element", strings.Replace(page0, `class="add-product-btn added-to-cart touchpin-product-cart" id="item-list-318410"`, `class="added-to-cart" id="item-list-318410"`, 1)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
