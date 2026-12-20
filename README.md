@@ -95,11 +95,17 @@ Este fork ([braiscg/grocery-cli](https://github.com/braiscg/grocery-cli)) fija l
 git clone https://github.com/braiscg/grocery-cli.git
 cd grocery-cli
 go mod verify
-GOTOOLCHAIN=go1.26.12 go build -trimpath -o grocery ./cmd/grocery
+CGO_ENABLED=0 GOTOOLCHAIN=go1.26.12 go build -trimpath -o grocery ./cmd/grocery
 sha256sum grocery
 ```
 
-Con el mismo commit, el mismo Go y la misma plataforma (`GOOS`/`GOARCH`), dos builds dan el mismo `sha256sum`. `GOTOOLCHAIN=go1.26.12` descarga ese toolchain si tu Go local es otro.
+Con el mismo commit, el mismo Go y la misma plataforma (`GOOS`/`GOARCH`), dos builds dan el mismo `sha256sum`. Comprobado en linux/amd64. `GOTOOLCHAIN=go1.26.12` descarga ese toolchain si tu Go local es otro.
+
+El binario lleva el commit y el estado del árbol (`go version -m grocery`, campos `vcs.revision` y `vcs.modified`), así que el árbol tiene que estar limpio:
+
+- `.gitignore` excluye `/grocery`, así que el binario de un build anterior no marca el árbol como modificado.
+- `CGO_ENABLED=0` da un binario estático que no depende del compilador de C ni de la libc del sistema.
+- Sin `GOFLAGS` en el entorno: cualquier flag extra cambia el binario.
 
 Cada PR contra `main` pasa los gates del job `check` de la CI. Para correrlos en local:
 
