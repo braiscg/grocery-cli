@@ -134,3 +134,68 @@ func TestSizeCompatibleCrossDimension(t *testing.T) {
 		t.Error("100ml should not satisfy a 1kg request")
 	}
 }
+
+// Spanish stores spell sizes out: Eroski names end in ", brik 1 litro" or
+// ", cartón 12 uds", and shoppers write "huevos 12 unidades" or "docena".
+func TestParseSizeSpanish(t *testing.T) {
+	tests := []struct {
+		text string
+		want Size
+	}{
+		{"Leche entera EROSKI, brik 1 litro", Size{ML: 1000, Packs: 1, HasQty: true}},
+		{"Leche entera PULEVA, botella 1,5 litros", Size{ML: 1500, Packs: 1, HasQty: true}},
+		{"Leche entera EROSKI, pack 6x1 litro", Size{ML: 6000, Packs: 6, HasQty: true}},
+		{"Arroz redondo, paquete 1 kilo", Size{Grams: 1000, Packs: 1, HasQty: true}},
+		{"Huevo fresco clase L EROSKI, cartón 12 uds", Size{Count: 12, Packs: 1, HasQty: true}},
+		{"huevos 12 unidades", Size{Count: 12, Packs: 1, HasQty: true}},
+		{"huevos 1 unidad", Size{Count: 1, Packs: 1, HasQty: true}},
+		{"Huevo fresco ecológico, docena", Size{Count: 12, Packs: 1, HasQty: true}},
+		{"media docena de huevos", Size{Count: 6, Packs: 1, HasQty: true}},
+		{"2 docenas de huevos", Size{Count: 24, Packs: 1, HasQty: true}},
+	}
+	for _, tc := range tests {
+		if got := ParseSize(tc.text, "", 0); got != tc.want {
+			t.Errorf("ParseSize(%q) = %+v want %+v", tc.text, got, tc.want)
+		}
+	}
+}
+
+func TestStripQuantitySpanish(t *testing.T) {
+	tests := map[string]string{
+		"huevos 12 unidades":                  "huevos",
+		"docena de huevos":                    "huevos",
+		"media docena de huevos":              "huevos",
+		"leche entera 6 litros":               "leche entera",
+		"Leche entera EROSKI, pack 6x1 litro": "Leche entera EROSKI, pack",
+	}
+	for in, want := range tests {
+		if got := StripQuantity(in); got != want {
+			t.Errorf("StripQuantity(%q) = %q want %q", in, got, want)
+		}
+	}
+}
+
+// Counted items are bought by the exact count: a 6- or 24-egg box is not a
+// dozen, even though both sit within the 2× band used for weight and volume.
+func TestSizeCompatibleCountIsExact(t *testing.T) {
+	dozen := Size{Count: 12, Packs: 1, HasQty: true}
+	for _, n := range []float64{6, 24} {
+		if ok, _ := SizeCompatible(dozen, Size{Count: n, Packs: 1, HasQty: true}); ok {
+			t.Errorf("%v eggs should not satisfy a request for 12", n)
+		}
+	}
+	if ok, reason := SizeCompatible(dozen, dozen); !ok {
+		t.Errorf("12 should satisfy 12: %s", reason)
+	}
+}
+
+// A request for the pack total matches the pack: "leche 6 litros" is a 6x1L pack.
+func TestSizeCompatiblePackTotal(t *testing.T) {
+	want := Size{ML: 6000, Packs: 1, HasQty: true}
+	if ok, reason := SizeCompatible(want, Size{ML: 6000, Packs: 6, HasQty: true}); !ok {
+		t.Errorf("6x1L should satisfy a 6L request: %s", reason)
+	}
+	if ok, _ := SizeCompatible(want, Size{ML: 1000, Packs: 1, HasQty: true}); ok {
+		t.Error("a single 1L brik should not satisfy a 6L request")
+	}
+}
