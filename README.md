@@ -175,7 +175,11 @@ grocery --store mercadona cart set 4240 0    # remove it
 grocery --store mercadona cart clear         # empty the cart
 ```
 
-`cart add`/`set` take a `--max <eur>` cap that refuses an over-budget line before writing.
+`cart add`/`set` take a `--max <amount>` cap, in the cart's currency, that refuses an over-budget line before writing. With `--max`, a price that cannot be verified also refuses the line: the product page fails, the price is zero, not a number or out of range, or it is in another currency. Without `--max` no product page is read, as before.
+
+Every cart write, from the CLI or MCP, reads the cart first, so an expired session fails before anything is written. It then writes once and reads the cart back. The write only counts as done if the cart shows the expected line and quantity, plus the verified price when `--max` was given. Otherwise it fails and says what the cart showed: the line is there but not as confirmed, the cart is unchanged, or the state is uncertain. It never retries, and `usuals order` stops at the first such line and says how many lines were confirmed. Quantities must be numbers from 0 to 999 (`add` needs more than 0).
+
+These checks do not get a person's approval for each write, and they do not prove the session is a logged-in account rather than a guest. That work is open in issue #3.
 
 Each successful `cart add` appends a line to `~/.grocery/history.jsonl` (override with `GROCERY_CONFIG_DIR`). Use `grocery usuals` to see what you buy often, and `grocery usuals order --store mercadona` to refill the cart in one step.
 
@@ -185,7 +189,7 @@ The point of this is the agent flow: with the bundled **`grocery-shop`** Claude 
 
 `grocery mcp` runs a stdio [Model Context Protocol](https://modelcontextprotocol.io) server in the same binary. Any MCP client can search catalogs, price a list across stores, and fill carts — no shell access needed. Cart tools fill the basket but never place an order; you review and pay in the browser.
 
-Tools exposed: `stores`, `search`, `batch`, `compare`, `product`, `categories`, `cart_get`, `cart_add`, `cart_set`, `cart_clear`. Results are compact JSON (same shapes as `--json`). Logs go to stderr; stdout is the protocol channel.
+Tools exposed: `stores`, `search`, `batch`, `compare`, `product`, `categories`, `cart_get`, `cart_add`, `cart_set`. `cart_add` and `cart_set` run the same checks as the CLI; there is no tool to empty the cart. Results are compact JSON (same shapes as `--json`). Logs go to stderr; stdout is the protocol channel.
 
 **Claude Code:**
 

@@ -35,7 +35,7 @@ History builds automatically from successful `cart add` calls. `--min` (default 
 2. **Resolve each item to a product.** For each line, run `grocery --store <store> search "<item>" --json --limit 5` and pick the best match (prefer the cheapest sensible hit; respect any brand/size the user specified). Collect the product `id`, name and price.
 3. **Show the plan with a code-computed total.** Present a table: item → chosen product → price × qty → line total, and the basket total. This is your estimate from search prices.
 4. **Get explicit approval.** Wait for a clear yes before writing anything to the cart.
-5. **Fill the cart.** For each approved line: `grocery --store <store> cart add <id> <qty> --max <cap>`. Always pass `--max` with a per-line cap so a mis-parse can't add something absurd. If a line is refused by `--max`, stop and ask.
+5. **Fill the cart.** For each approved line: `grocery --store <store> cart add <id> <qty> --max <cap>`. Always pass `--max` with a per-line cap so a mis-parse can't add something absurd. If a line is refused by `--max` (over the cap or price not verifiable), stop and ask. If a write reports the cart as unchanged, uncertain or not as confirmed, show the cart (`grocery --store <store> cart`) and ask before writing again; never retry on your own.
 6. **Report the real cart.** Run `grocery --store <store> cart` and show the actual cart total. Tell the user to open the store's site/app to review and pay — the CLI does not place the order.
 
 ## Rules

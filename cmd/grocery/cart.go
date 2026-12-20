@@ -2,13 +2,16 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
 
 	"golang.org/x/term"
 
+	"github.com/jgalea/grocery-cli/internal/cartguard"
 	"github.com/jgalea/grocery-cli/internal/store"
 )
 
@@ -44,8 +47,11 @@ func cmdLogin(args []string) error {
 		username := *user
 		if username == "" {
 			fmt.Fprint(os.Stderr, "Email: ")
-			line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-			username = strings.TrimSpace(line)
+			line, err := readLine(os.Stdin)
+			if err != nil {
+				return err
+			}
+			username = line
 		}
 		if username == "" {
 			return fmt.Errorf("no email provided")
@@ -63,8 +69,11 @@ func cmdLogin(args []string) error {
 		c := *cookie
 		if c == "" {
 			fmt.Fprintf(os.Stderr, "Paste your %s browser Cookie header (DevTools → Network → a request → Cookie), then Enter:\n", st.Key())
-			line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-			c = strings.TrimSpace(line)
+			line, err := readLine(os.Stdin)
+			if err != nil {
+				return err
+			}
+			c = line
 		}
 		if c == "" {
 			return fmt.Errorf("no cookie provided")
@@ -79,10 +88,21 @@ func cmdLogin(args []string) error {
 	return nil
 }
 
+// readLine reads one trimmed line. EOF after some input is a line; any other
+// read error is returned.
+func readLine(r io.Reader) (string, error) {
+	line, err := bufio.NewReader(r).ReadString('\n')
+	if err != nil && !(errors.Is(err, io.EOF) && line != "") {
+		return "", fmt.Errorf("reading from the terminal: %w", err)
+	}
+	return strings.TrimSpace(line), nil
+}
+
 // cmdCart handles: cart [get] | cart add <id> <qty> | cart set <id> <qty> | cart clear.
+// Writes go through cartguard.Write.
 func cmdCart(args []string) error {
 	fs, cf := newCommonFlags("cart")
-	maxEUR := fs.Float64("max", 0, "refuse a line whose cost exceeds this amount (safety cap)")
+	maxEUR := fs.Float64("max", 0, "refuse a line whose cost exceeds this amount, or whose price cannot be verified (safety cap)")
 	parseFlags(fs, args)
 	rest := fs.Args()
 	sub := "get"
@@ -109,35 +129,24 @@ func cmdCart(args []string) error {
 		if len(rest) < 1 {
 			return fmt.Errorf("usage: grocery --store %s cart %s <id> [qty]", st.Key(), sub)
 		}
-		id := rest[0]
-		qty := 1.0
+		req := cartguard.Request{Op: cartguard.Op(sub), ID: rest[0], Qty: 1, Max: *maxEUR}
 		if len(rest) > 1 {
-			if q, e := strconv.ParseFloat(rest[1], 64); e == nil {
-				qty = q
+			q, err := strconv.ParseFloat(rest[1], 64)
+			if err != nil {
+				return fmt.Errorf("bad quantity %q", rest[1])
 			}
+			req.Qty = q
 		}
-		if *maxEUR > 0 && qty > 0 {
-			if pd, e := st.Product(id); e == nil {
-				if cost := pd.Price * qty; cost > *maxEUR {
-					return fmt.Errorf("refused: %s × %s = %.2f exceeds --max %.2f", pd.Name, fmtQty(qty), cost, *maxEUR)
-				}
-			}
-		}
-		var cart *store.Cart
-		if sub == "add" {
-			cart, err = ca.CartAdd(id, qty)
-			if err == nil {
-				recordCartAdd(st, id, qty, cart)
-			}
-		} else {
-			cart, err = ca.CartSet(id, qty)
-		}
+		cart, err := cartguard.Write(st, ca, req)
 		if err != nil {
 			return err
 		}
+		if sub == "add" {
+			recordCartAdd(st, req.ID, req.Qty, cart)
+		}
 		return showCart(cf, cart)
 	case "clear":
-		cart, err := ca.CartClear()
+		cart, err := cartguard.Write(st, ca, cartguard.Request{Op: cartguard.Clear})
 		if err != nil {
 			return err
 		}

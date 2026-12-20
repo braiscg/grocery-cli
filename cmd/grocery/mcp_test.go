@@ -28,7 +28,7 @@ func TestMCPToolNames(t *testing.T) {
 
 	want := []string{
 		"stores", "search", "batch", "compare", "product", "categories",
-		"cart_get", "cart_add", "cart_set", "cart_clear",
+		"cart_get", "cart_add", "cart_set",
 	}
 	res, err := session.ListTools(ctx, nil)
 	if err != nil {

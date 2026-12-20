@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jgalea/grocery-cli/internal/cartguard"
 	"github.com/jgalea/grocery-cli/internal/history"
 	"github.com/jgalea/grocery-cli/internal/store"
 )
@@ -87,10 +88,10 @@ func cmdUsualsOrder(args []string) error {
 	}
 
 	var cart *store.Cart
-	for _, u := range usuals {
-		cart, err = ca.CartAdd(u.ProductID, u.TypicalQty)
+	for i, u := range usuals {
+		cart, err = cartguard.Write(st, ca, cartguard.Request{Op: cartguard.Add, ID: u.ProductID, Qty: u.TypicalQty})
 		if err != nil {
-			return err
+			return fmt.Errorf("stopped at line %d of %d after %d confirmed: %w", i+1, len(usuals), i, err)
 		}
 		recordCartAdd(st, u.ProductID, u.TypicalQty, cart)
 	}

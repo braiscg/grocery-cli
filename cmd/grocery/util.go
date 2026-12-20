@@ -8,6 +8,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	moneyfmt "github.com/jgalea/grocery-cli/internal/money"
 )
 
 type basketLine struct {
@@ -97,17 +99,7 @@ func stripComment(s string) string {
 func cents(f float64) int64              { return int64(math.Round(f * 100)) }
 func lineCents(u int64, q float64) int64 { return int64(math.Round(float64(u) * q)) }
 
-func centsStr(c int64) string {
-	neg := c < 0
-	if neg {
-		c = -c
-	}
-	s := fmt.Sprintf("%d.%02d", c/100, c%100)
-	if neg {
-		return "-" + s
-	}
-	return s
-}
+func centsStr(c int64) string { return moneyfmt.Format(c) }
 
 func fmtQty(q float64) string {
 	if q == math.Trunc(q) {

@@ -1,8 +1,11 @@
 package main
 
 import (
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/jgalea/grocery-cli/internal/store"
 )
@@ -64,5 +67,20 @@ func TestRankByUnit(t *testing.T) {
 	}
 	if sorted[len(sorted)-1].ID != "c" {
 		t.Errorf("non-comparable should sort last, got %s", sorted[len(sorted)-1].ID)
+	}
+}
+
+func TestReadLinePropagatesErrors(t *testing.T) {
+	if got, err := readLine(strings.NewReader("a@b.c\n")); err != nil || got != "a@b.c" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if got, err := readLine(strings.NewReader("no-newline")); err != nil || got != "no-newline" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if _, err := readLine(strings.NewReader("")); err == nil {
+		t.Fatal("empty input accepted")
+	}
+	if _, err := readLine(iotest.ErrReader(errors.New("EIO"))); err == nil {
+		t.Fatal("read error swallowed")
 	}
 }
