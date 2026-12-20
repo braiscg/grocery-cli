@@ -87,6 +87,29 @@ go build -o grocery ./cmd/grocery
 ./grocery version
 ```
 
+### Build reproducible en este fork
+
+Este fork ([braiscg/grocery-cli](https://github.com/braiscg/grocery-cli)) fija la versión de Go en la CI (`.github/workflows/ci.yml`): Go 1.26.12, con `GOTOOLCHAIN=local` para que no cambie de toolchain. Para obtener el mismo binario desde el mismo commit:
+
+```bash
+git clone https://github.com/braiscg/grocery-cli.git
+cd grocery-cli
+go mod verify
+GOTOOLCHAIN=go1.26.12 go build -trimpath -o grocery ./cmd/grocery
+sha256sum grocery
+```
+
+Con el mismo commit, el mismo Go y la misma plataforma (`GOOS`/`GOARCH`), dos builds dan el mismo `sha256sum`. `GOTOOLCHAIN=go1.26.12` descarga ese toolchain si tu Go local es otro.
+
+Cada PR contra `main` pasa los gates del job `check` de la CI. Para correrlos en local:
+
+```bash
+go mod verify
+make check && git diff --exit-code   # gofmt, vet, test y build; gofmt no debe cambiar nada
+go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+```
+
 ## Quick start
 
 ```bash

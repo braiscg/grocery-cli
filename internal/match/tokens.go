@@ -108,4 +108,3 @@ func extraTokens(termTokens, productTokens []string) []string {
 	}
 	return extra
 }
-
