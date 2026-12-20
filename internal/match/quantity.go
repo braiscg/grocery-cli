@@ -19,11 +19,17 @@ type Size struct {
 }
 
 var (
-	// Stores spell units their own way: "1ltr" (SPAR), "250gr", "46grms", "1 Ltr".
-	unitAlt = `kgs?|kg|grms|grms?|gr|g|mls?|ml|ltrs?|ltr|litres?|liters?|l|cl`
+	// Stores spell units their own way: "1ltr" (SPAR), "250gr", "46grms", "1 Ltr",
+	// and Spanish stores spell them out: "1 litro" (Eroski), "1 kilo".
+	unitAlt = `kgs?|kg|kilos?|grms|grms?|gramos?|gr|g|mililitros?|mls?|ml|ltrs?|ltr|litres?|liters?|litros?|l|cl`
 	sizeRE  = regexp.MustCompile(`(?i)(\d+(?:[.,]\d+)?)\s*(` + unitAlt + `)\b`)
 	// "6x1.5L", "4 x 500 ml", "3×80g"
 	multiRE = regexp.MustCompile(`(?i)(\d+)\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(` + unitAlt + `)\b`)
+	// Counted items: "12 uds" (Eroski), "12 unidades", "1 unidad".
+	countRE = regexp.MustCompile(`(?i)\b(\d+)\s*(?:unidades|unidad|uds|ud)\b\.?`)
+	// "docena", "media docena", "2 docenas", with an optional trailing "de"
+	// so "docena de huevos" leaves "huevos".
+	dozenRE = regexp.MustCompile(`(?i)(?:\b(\d+)\s+|\b(media)\s+)?\bdocenas?\b(?:\s+de\b)?`)
 )
 
 // ParseSize extracts the pack quantity from text, preferring an explicit multipack
@@ -45,6 +51,24 @@ func ParseSize(text string, unit string, pricePerUnit float64) Size {
 	}
 	if m := sizeRE.FindStringSubmatch(text); len(m) == 3 {
 		return sizeFromMatch(m[1], m[2])
+	}
+	if m := countRE.FindStringSubmatch(text); len(m) == 2 {
+		if n, _ := strconv.ParseFloat(m[1], 64); n > 0 {
+			return Size{Count: n, Packs: 1, HasQty: true}
+		}
+	}
+	if m := dozenRE.FindStringSubmatch(text); m != nil {
+		n := 12.0
+		switch {
+		case m[2] != "":
+			n = 6
+		case m[1] != "":
+			k, _ := strconv.ParseFloat(m[1], 64)
+			n = 12 * k
+		}
+		if n > 0 {
+			return Size{Count: n, Packs: 1, HasQty: true}
+		}
 	}
 	// Bare count: trailing integer with no unit (e.g. "eggs 12").
 	if f := strings.Fields(text); len(f) > 0 {
@@ -71,13 +95,13 @@ func sizeFromMatch(num, unit string) Size {
 	n, _ := strconv.ParseFloat(strings.ReplaceAll(num, ",", "."), 64)
 	u := strings.ToLower(strings.TrimSpace(unit))
 	switch u {
-	case "kg", "kgs":
+	case "kg", "kgs", "kilo", "kilos":
 		return Size{Grams: n * 1000, Packs: 1, HasQty: true}
-	case "g", "gr", "grms":
+	case "g", "gr", "grms", "gramo", "gramos":
 		return Size{Grams: n, Packs: 1, HasQty: true}
-	case "l", "ltr", "ltrs", "litre", "litres", "liter", "liters":
+	case "l", "ltr", "ltrs", "litre", "litres", "liter", "liters", "litro", "litros":
 		return Size{ML: n * 1000, Packs: 1, HasQty: true}
-	case "ml", "mls":
+	case "ml", "mls", "mililitro", "mililitros":
 		return Size{ML: n, Packs: 1, HasQty: true}
 	case "cl":
 		return Size{ML: n * 10, Packs: 1, HasQty: true}
@@ -117,7 +141,10 @@ func PerUnit(price float64, s Size) (value float64, unit string, ok bool) {
 
 // StripQuantity removes parsed quantity tokens so core product words remain.
 func StripQuantity(text string) string {
-	out := sizeRE.ReplaceAllString(text, " ")
+	out := multiRE.ReplaceAllString(text, " ")
+	out = sizeRE.ReplaceAllString(out, " ")
+	out = countRE.ReplaceAllString(out, " ")
+	out = dozenRE.ReplaceAllString(out, " ")
 	f := strings.Fields(out)
 	if len(f) > 0 {
 		last := f[len(f)-1]
@@ -131,7 +158,11 @@ func StripQuantity(text string) string {
 
 // SizeCompatible reports whether product size is within 2× of the requested size.
 // A single-item request is compared against the pack's per-item size, so asking for
-// "water 1.5L" still matches a 6x1.5L pack rather than being rejected as 9L.
+// "water 1.5L" still matches a 6x1.5L pack rather than being rejected as 9L. A pack
+// whose total is exactly the request also matches, so "leche 6 litros" finds a 6x1L
+// pack while a 6x500ml pack still fails a 2L request.
+//
+// Counts must match exactly: a box of 6 or 24 eggs is not the dozen asked for.
 //
 // Weight and volume are compared against each other at 1ml ≈ 1g. Groceries sit near
 // enough to that density, and the alternative — skipping the check whenever the
@@ -145,6 +176,9 @@ func SizeCompatible(want, got Size) (ok bool, reason string) {
 		return true, "" // no product size to compare
 	}
 	if want.Packs <= 1 && got.Packs > 1 {
+		if want.Grams+want.ML > 0 && want.Grams+want.ML == got.Grams+got.ML {
+			return true, ""
+		}
 		got = got.PerItem()
 	}
 
@@ -167,7 +201,10 @@ func SizeCompatible(want, got Size) (ok bool, reason string) {
 		return within(gotAmt, wantAmt)
 	}
 	if want.Count > 0 && got.Count > 0 {
-		return within(got.Count, want.Count)
+		if got.Count != want.Count {
+			return false, "count mismatch"
+		}
+		return true, ""
 	}
 	return true, ""
 }
