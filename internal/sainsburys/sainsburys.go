@@ -63,12 +63,6 @@ func New(key string, logf func(string, ...any)) *Client {
 
 func (c *Client) Key() string { return c.key }
 
-func (c *Client) log(format string, args ...any) {
-	if c.logf != nil {
-		c.logf(format, args...)
-	}
-}
-
 const maxBodyBytes = 16 << 20
 
 // newReq builds a request carrying the SPA's shared headers and the cached
