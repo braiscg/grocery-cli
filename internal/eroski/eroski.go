@@ -9,8 +9,8 @@
 //     and after one every Eroski request in the process fails without network.
 //   - Markup we do not recognise is ErrMarkupChanged, never an empty result.
 //   - A product is Available only when its own tile offers the "Añadir" form.
-//   - All Eroski requests in the process, redirects included, are at least
-//     one second apart.
+//   - All Eroski requests in the process are at least one second apart.
+//     Redirects are not followed; a 3xx is an HTTPError.
 package eroski
 
 import (
@@ -32,8 +32,6 @@ const (
 
 	// minGap is the minimum time between two requests to Eroski.
 	minGap = time.Second
-	// maxRedirects bounds how many same-host redirects one request follows.
-	maxRedirects = 3
 )
 
 // ErrMarkupChanged means the response is not a result page we recognise.
@@ -48,42 +46,39 @@ type HTTPError struct {
 func (e *HTTPError) Error() string { return fmt.Sprintf("eroski: http %d for %s", e.Status, e.URL) }
 
 // gate spaces every request to Eroski and remembers a block. One gate serves
-// the whole process, because the CLI and MCP build a new Client per call. The
+// the whole process, because the CLI and MCP build a new Client per call. A
+// request is admitted at the clock time read under the mutex, at least minGap
+// after the previous admission, so a sleep that wakes late only delays it. The
 // mutex is never held while sleeping, so a block is recorded at once and every
-// waiter re-checks it before its request goes out.
+// waiter sees it before its request goes out.
 type gate struct {
-	mu      sync.Mutex
-	now     func() time.Time
-	sleep   func(time.Duration)
-	next    time.Time // earliest start for the next request
-	blocked error
+	mu       sync.Mutex
+	now      func() time.Time
+	sleep    func(time.Duration)
+	admitted time.Time // when the last request was let through
+	blocked  error
 }
 
 var shared = &gate{now: time.Now, sleep: time.Sleep}
 
-// wait reserves the next request slot, sleeps until it, and returns the block
-// if one was recorded before or during the sleep.
+// wait returns once a request may go out, or with the recorded block.
 func (g *gate) wait() error {
-	g.mu.Lock()
-	if g.blocked != nil {
+	for {
+		g.mu.Lock()
+		if g.blocked != nil {
+			g.mu.Unlock()
+			return g.blocked
+		}
+		now := g.now()
+		d := minGap - now.Sub(g.admitted)
+		if g.admitted.IsZero() || d <= 0 {
+			g.admitted = now
+			g.mu.Unlock()
+			return nil
+		}
 		g.mu.Unlock()
-		return g.blocked
-	}
-	now := g.now()
-	at := now
-	if g.next.After(now) {
-		at = g.next
-	}
-	g.next = at.Add(minGap)
-	g.mu.Unlock()
-
-	if d := at.Sub(now); d > 0 {
 		g.sleep(d)
 	}
-
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.blocked
 }
 
 func (g *gate) block(err error) error {
@@ -105,24 +100,14 @@ func New(key string, logf func(string, ...any)) *Client {
 	return newClient(key, &http.Client{Timeout: 30 * time.Second}, shared)
 }
 
+// newClient never follows redirects: the guest first page answers directly,
+// and a 3xx is classified like any other response and then reported.
 func newClient(key string, hc *http.Client, g *gate) *Client {
-	c := &Client{key: key, http: hc, gate: g}
-	hc.CheckRedirect = c.checkRedirect
-	return c
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Client{key: key, http: hc, gate: g}
 }
 
 func (c *Client) Key() string { return c.key }
-
-// checkRedirect follows only short same-host redirects, each through the gate.
-func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
-	if len(via) > maxRedirects {
-		return fmt.Errorf("eroski: more than %d redirects", maxRedirects)
-	}
-	if req.URL.Scheme != "https" || req.URL.Hostname() != host {
-		return fmt.Errorf("eroski: redirect off %s to %s", host, req.URL)
-	}
-	return c.gate.wait()
-}
 
 func (c *Client) fetch(u string) ([]byte, error) {
 	if err := c.gate.wait(); err != nil {
@@ -137,10 +122,6 @@ func (c *Client) fetch(u string) ([]byte, error) {
 	req.Header.Set("User-Agent", userAgent)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) && errors.Is(ue.Err, store.ErrBlocked) {
-			return nil, ue.Err
-		}
 		return nil, err
 	}
 	defer resp.Body.Close()

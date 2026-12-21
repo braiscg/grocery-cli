@@ -13,7 +13,7 @@ import (
 	"github.com/jgalea/grocery-cli/internal/store"
 )
 
-// route is one canned answer. A non-empty location makes it a redirect.
+// route is one canned answer. A non-empty location sets the Location header.
 type route struct {
 	status   int
 	body     string
@@ -159,11 +159,8 @@ func TestSearchErrors(t *testing.T) {
 		{name: "visible price disagrees", routes: []route{{body: strings.Replace(page0, "> 0,65<", "> 0,75<", 1)}}, want: ErrMarkupChanged},
 		{name: "duplicate product", routes: []route{{body: strings.ReplaceAll(page0, "302497", "318410")}}, want: ErrMarkupChanged},
 
-		{name: "redirect off host", routes: []route{{status: 302, location: "https://example.com/"}}},
-		{name: "redirect loop", routes: []route{
-			{status: 302, location: "/es/search/results/?q=a"}, {status: 302, location: "/es/search/results/?q=b"},
-			{status: 302, location: "/es/search/results/?q=c"}, {status: 302, location: "/es/search/results/?q=d"},
-		}},
+		{name: "redirect not followed", routes: []route{{status: 302, location: "/es/search/results/?q=vinagre&x=1"}}, status: 302},
+		{name: "redirect carrying a captcha", routes: []route{{status: 302, location: "/es/search/results/?q=vinagre&x=1", body: fixture(t, "captcha.html")}}, want: store.ErrBlocked},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -218,6 +215,10 @@ func TestSearchStockOnlyFromTheTilesOwnForm(t *testing.T) {
 		{"two controls", strings.Replace(page0, `class="update toAddProduct">Añadir</a>`, `class="update toAddProduct">Añadir</a><a class="toAddProduct">Añadir</a>`, 1)},
 		{"control on a span", strings.Replace(page0, `<a style="display: inline-block;" rel="nofollow" class="update toAddProduct">Añadir</a>`, `<span class="update toAddProduct">Añadir</span>`, 1)},
 		{"block without its own form", strings.Replace(page0, `id="item-list-318410"><form`, `id="item-list-318410"></div><div><form`, 1)},
+		{"control with disabled attribute", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" disabled>Añadir`, 1)},
+		{"control with disabled=disabled", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" disabled="disabled">Añadir`, 1)},
+		{"control with aria-disabled", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" aria-disabled="true">Añadir`, 1)},
+		{"control with disabled class", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct disabled">Añadir`, 1)},
 		{"id on another element", strings.Replace(page0, `class="add-product-btn added-to-cart touchpin-product-cart" id="item-list-318410"`, `class="added-to-cart" id="item-list-318410"`, 1)},
 	}
 	for _, tc := range cases {
@@ -255,23 +256,31 @@ func TestBlockStopsLaterRequests(t *testing.T) {
 	}
 }
 
-func TestOneRequestPerSecondIncludingRedirects(t *testing.T) {
-	page0 := fixture(t, "search_page0.html")
+func TestRedirectIsNeverFollowed(t *testing.T) {
 	f := newFake(t,
-		route{status: 302, location: "/es/search/results/?q=vinagre&x=1"},
-		route{body: page0},
-		route{body: page0},
+		route{status: 301, location: "/es/search/results/?q=vinagre&x=1"},
+		route{body: fixture(t, "search_page0.html")},
 	)
+	_, err := f.client().Search("vinagre", 0, false)
+	var he *HTTPError
+	if !errors.As(err, &he) || he.Status != 301 {
+		t.Fatalf("err = %v, want HTTP 301", err)
+	}
+	if len(f.requests) != 1 {
+		t.Fatalf("made %d requests, want only the first", len(f.requests))
+	}
+}
+
+func TestOneRequestPerSecond(t *testing.T) {
+	page0 := fixture(t, "search_page0.html")
+	f := newFake(t, route{body: page0}, route{body: page0}, route{body: page0})
 	c := f.client()
-	for _, term := range []string{"vinagre", "vinagre"} {
-		if _, err := c.Search(term, 0, false); err != nil {
+	for range 3 {
+		if _, err := c.Search("vinagre", 0, false); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(f.requests) != 3 {
-		t.Fatalf("made %d requests, want 3", len(f.requests))
-	}
-	if f.slept != 2*time.Second {
-		t.Fatalf("slept %v across 3 requests, want 2s", f.slept)
+	if len(f.requests) != 3 || f.slept != 2*time.Second {
+		t.Fatalf("%d requests after sleeping %v, want 3 after 2s", len(f.requests), f.slept)
 	}
 }

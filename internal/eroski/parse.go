@@ -20,14 +20,17 @@ var (
 	// share product-item-lineal but carry no item-type-N class.
 	tileRe = regexp.MustCompile(`<div\s+class=["'][^"']*\bproduct-item-lineal\b[^"']*\bitem-type-\d+\b[^"']*["']`)
 	// anchorRe matches an <a> opening tag whose quoted attributes may hold '>'.
-	anchorRe   = regexp.MustCompile(`<a\s(?:[^>"']|"[^"]*"|'[^']*')*>`)
-	divRe      = regexp.MustCompile(`<div\s(?:[^>"']|"[^"]*"|'[^']*')*>`)
-	idRe       = regexp.MustCompile(`\sid=(?:"([^"]*)"|'([^']*)')`)
-	classRe    = regexp.MustCompile(`\sclass=(?:"([^"]*)"|'([^']*)')`)
-	metricsRe  = regexp.MustCompile(`\sdata-metrics=(?:"([^"]*)"|'([^']*)')`)
-	hrefRe     = regexp.MustCompile(`\shref=(?:"([^"]*)"|'([^']*)')`)
-	priceNowRe = regexp.MustCompile(`class=["']price-offer-now["']>\s*([0-9.]+,[0-9]{2})\s*<`)
-	priceWasRe = regexp.MustCompile(`class=["']price-before["']>([^<]*)<`)
+	anchorRe = regexp.MustCompile(`<a\s(?:[^>"']|"[^"]*"|'[^']*')*>`)
+	divRe    = regexp.MustCompile(`<div\s(?:[^>"']|"[^"]*"|'[^']*')*>`)
+	idRe     = regexp.MustCompile(`\sid=(?:"([^"]*)"|'([^']*)')`)
+	// disabledAttrRe matches a disabled attribute, bare or with a value.
+	disabledAttrRe = regexp.MustCompile(`(?i)\sdisabled(?:\s*=|\s|/?>)`)
+	ariaDisabledRe = regexp.MustCompile(`\saria-disabled=(?:"([^"]*)"|'([^']*)')`)
+	classRe        = regexp.MustCompile(`\sclass=(?:"([^"]*)"|'([^']*)')`)
+	metricsRe      = regexp.MustCompile(`\sdata-metrics=(?:"([^"]*)"|'([^']*)')`)
+	hrefRe         = regexp.MustCompile(`\shref=(?:"([^"]*)"|'([^']*)')`)
+	priceNowRe     = regexp.MustCompile(`class=["']price-offer-now["']>\s*([0-9.]+,[0-9]{2})\s*<`)
+	priceWasRe     = regexp.MustCompile(`class=["']price-before["']>([^<]*)<`)
 )
 
 const (
@@ -169,7 +172,8 @@ func parseTile(tile string) (store.Hit, error) {
 // hasAddForm reports whether the tile offers the "Añadir" control for this
 // product. The add-product-btn block with id item-list-<id> must open directly
 // onto its form, and that form must hold exactly one <a> whose class list has
-// the token toAddProduct. Anything else is unknown stock, so not available.
+// the token toAddProduct, not explicitly disabled. Anything else is unknown
+// stock, so not available.
 func hasAddForm(tile, id string) bool {
 	for _, loc := range divRe.FindAllStringIndex(tile, -1) {
 		tag := tile[loc[0]:loc[1]]
@@ -185,14 +189,24 @@ func hasAddForm(tile, id string) bool {
 			return false
 		}
 		controls := 0
+		enabled := false
 		for _, a := range anchorRe.FindAllString(rest[:end], -1) {
 			if hasClass(attr(classRe, a), addControl) {
 				controls++
+				enabled = !isDisabled(a)
 			}
 		}
-		return controls == 1
+		return controls == 1 && enabled
 	}
 	return false
+}
+
+// isDisabled reports whether a tag is explicitly disabled: a disabled
+// attribute, aria-disabled="true" or a disabled class token.
+func isDisabled(tag string) bool {
+	return disabledAttrRe.MatchString(tag) ||
+		strings.EqualFold(strings.TrimSpace(attr(ariaDisabledRe, tag)), "true") ||
+		hasClass(attr(classRe, tag), "disabled")
 }
 
 func titleLinks(doc string) []string {

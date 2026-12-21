@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -112,7 +113,7 @@ func TestBlockDuringWaitStopsTheWaiter(t *testing.T) {
 		close(inSleep)
 		<-release
 	}}
-	g.next = time.Now().Add(time.Hour) // the next slot is far away: the search must sleep
+	g.admitted = time.Now() // a request just went out: the search must sleep
 	tr := &scriptedTransport{}
 	c := newClient("eroski", &http.Client{Transport: tr}, g)
 
@@ -149,27 +150,102 @@ func TestBlockDuringWaitStopsTheWaiter(t *testing.T) {
 	}
 }
 
-// TestConcurrentSearchesKeepTheGap runs searches in parallel and checks each
-// request got its own one-second slot.
+// fakeClock advances only when the gate sleeps. Each sleep can wake late by
+// the next value in lateness, as a loaded machine would.
+type fakeClock struct {
+	mu       sync.Mutex
+	t        time.Time
+	lateness []time.Duration
+}
+
+func (c *fakeClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) sleep(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.lateness) > 0 {
+		d += c.lateness[0]
+		c.lateness = c.lateness[1:]
+	}
+	c.t = c.t.Add(d)
+}
+
+// stampTransport records the fake time at which each request goes out.
+type stampTransport struct {
+	mu    sync.Mutex
+	clock *fakeClock
+	body  string
+	sent  []time.Time
+}
+
+func (s *stampTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	s.mu.Lock()
+	s.sent = append(s.sent, s.clock.now())
+	s.mu.Unlock()
+	resp := respond(200, io.NopCloser(strings.NewReader(s.body)))
+	resp.Request = r
+	return resp, nil
+}
+
+func (s *stampTransport) assertGaps(t *testing.T, want int) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.sent) != want {
+		t.Fatalf("sent %d requests, want %d", len(s.sent), want)
+	}
+	sorted := append([]time.Time(nil), s.sent...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Before(sorted[j]) })
+	for i := 1; i < len(sorted); i++ {
+		if gap := sorted[i].Sub(sorted[i-1]); gap < minGap {
+			t.Fatalf("requests %d and %d went out %v apart, want at least %v (times %v)", i-1, i, gap, minGap, sorted)
+		}
+	}
+}
+
+func searchWith(t *testing.T, clock *fakeClock, tr *stampTransport) *Client {
+	t.Helper()
+	tr.clock = clock
+	tr.body = fixture(t, "search_page0.html")
+	return newClient("eroski", &http.Client{Transport: tr}, &gate{now: clock.now, sleep: clock.sleep})
+}
+
+// TestGapCountsFromAdmissionWhenSleepWakesLate makes the first wait wake half
+// a second late and the second on time. The third request must still go out a
+// full second after the second one, not on a schedule fixed in advance.
+func TestGapCountsFromAdmissionWhenSleepWakesLate(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC), lateness: []time.Duration{500 * time.Millisecond}}
+	tr := &stampTransport{}
+	c := searchWith(t, clock, tr)
+	for range 3 {
+		if _, err := c.Search("vinagre", 0, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tr.assertGaps(t, 3)
+}
+
+// TestConcurrentSearchesKeepTheGap runs searches in parallel on the real
+// clock. A request leaves a few microseconds after its admission, hence the
+// small allowance.
 func TestConcurrentSearchesKeepTheGap(t *testing.T) {
 	page0 := fixture(t, "search_page0.html")
+	const n = 3
 	var mu sync.Mutex
-	clock := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
-	var slept time.Duration
-	g := &gate{
-		now: func() time.Time { mu.Lock(); defer mu.Unlock(); return clock },
-		sleep: func(d time.Duration) {
-			mu.Lock()
-			defer mu.Unlock()
-			slept += d
-		},
-	}
-	const n = 4
-	tr := &scriptedTransport{}
-	for range n {
-		tr.responses = append(tr.responses, respond(200, io.NopCloser(strings.NewReader(page0))))
-	}
-	c := newClient("eroski", &http.Client{Transport: tr}, g)
+	var sent []time.Time
+	tr := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		sent = append(sent, time.Now())
+		mu.Unlock()
+		resp := respond(200, io.NopCloser(strings.NewReader(page0)))
+		resp.Request = r
+		return resp, nil
+	})
+	c := newClient("eroski", &http.Client{Transport: tr}, &gate{now: time.Now, sleep: time.Sleep})
 	var wg sync.WaitGroup
 	for range n {
 		wg.Add(1)
@@ -181,8 +257,17 @@ func TestConcurrentSearchesKeepTheGap(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	// With the clock frozen, slots are 0s, 1s, 2s and 3s away: 6s in total.
-	if slept != 6*time.Second || tr.count() != n {
-		t.Fatalf("slept %v over %d requests, want 6s over %d", slept, tr.count(), n)
+	if len(sent) != n {
+		t.Fatalf("sent %d requests, want %d", len(sent), n)
+	}
+	sort.Slice(sent, func(i, j int) bool { return sent[i].Before(sent[j]) })
+	for i := 1; i < n; i++ {
+		if gap := sent[i].Sub(sent[i-1]); gap < minGap-20*time.Millisecond {
+			t.Fatalf("requests %d and %d went out %v apart", i-1, i, gap)
+		}
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
