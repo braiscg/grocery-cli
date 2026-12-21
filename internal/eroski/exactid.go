@@ -38,7 +38,8 @@ func (c *Client) ExactID(hits []store.Hit, id string) (*store.Hit, error) {
 			continue
 		}
 		if h.ID != link {
-			return nil, fmt.Errorf("%w: tile with analytics id %q links to %q", ErrIdentity, h.ID, h.URL)
+			// The link may carry anything, so the error names only the ID asked for.
+			return nil, fmt.Errorf("%w: a tile for product %s has no matching ordinary product link", ErrIdentity, id)
 		}
 		if found != nil {
 			return nil, fmt.Errorf("%w: product %s appears more than once", ErrIdentity, id)
@@ -51,11 +52,13 @@ func (c *Client) ExactID(hits []store.Hit, id string) (*store.Hit, error) {
 // linkID returns the product ID in a link to an ordinary Eroski product page,
 // or "" for anything else. The link is either root-relative or absolute on
 // https://supermercado.eroski.es, with or without the explicit port 443, and
-// has no query, fragment, user info or escaped path.
+// has no query, fragment or user info. Its path has no percent escape, not
+// even a canonical one such as %20 that leaves RawPath empty, and nothing
+// that would need one.
 func linkID(href string) string {
 	u, err := url.Parse(href)
 	if err != nil || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
-		u.Fragment != "" || strings.Contains(href, "#") || u.RawPath != "" {
+		u.Fragment != "" || strings.ContainsAny(href, "#%") || u.EscapedPath() != u.Path {
 		return ""
 	}
 	switch {

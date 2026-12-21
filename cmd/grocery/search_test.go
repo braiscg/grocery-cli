@@ -81,7 +81,8 @@ func TestSearchExactIDThroughTheCLI(t *testing.T) {
 	t.Run("exact id beats the other hit, before the limit", func(t *testing.T) {
 		code, out := call(t, ok, "--exact-id", "--limit", "1", "--json", "900001")
 		r := decode(t, out)
-		if code != 0 || r.Status != "found_on_first_page" || r.Hit == nil || r.Hit.ID != "900001" || r.Hit.Price != 1.95 {
+		if code != 0 || r.Status != "found_on_first_page" || r.Hit == nil || r.Hit.ID != "900001" || r.Hit.Price != 1.95 ||
+			r.Hit.URL != "https://supermercado.eroski.es:443/es/productdetail/900001-producto-ficticio/" {
 			t.Fatalf("exit %d: %s", code, out)
 		}
 	})
@@ -132,6 +133,32 @@ func TestSearchExactIDThroughTheCLI(t *testing.T) {
 			}
 		})
 	}
+	// A rejected link never reaches any output: not the JSON, not the text,
+	// not the error on stderr.
+	t.Run("a rejected link stays out of every output", func(t *testing.T) {
+		const marker = "MARCADOR-SINTETICO-7Q4Z"
+		body := strings.Replace(page, "/es/productdetail/900001-producto-ficticio/", "/es/productdetail/900001-producto-ficticio/?leak="+marker, 1)
+		if body == page {
+			t.Fatal("fixture changed")
+		}
+		for _, format := range []string{"--json", "--toon", "--exact-id"} {
+			fake.answers = []fakeAnswer{{status: 200, body: body}}
+			before := len(fake.terms)
+			code, out, errOut := runCLIBoth(t, "--store", "eroski", "search", "--exact-id", format, "900001")
+			if code != 1 || out != "" || len(fake.terms)-before != 1 {
+				t.Fatalf("%s: exit %d, stdout %q, %d requests; want 1, nothing, 1", format, code, out, len(fake.terms)-before)
+			}
+			if strings.Contains(out+errOut, marker) || strings.Contains(errOut, "leak") {
+				t.Fatalf("%s: the rejected link leaked:\nstdout %q\nstderr %q", format, out, errOut)
+			}
+		}
+	})
+	t.Run("an escaped slug is not a product link", func(t *testing.T) {
+		body := strings.Replace(page, "/es/productdetail/900001-producto-ficticio/", "/es/productdetail/900001-producto%20ficticio/", 1)
+		if code, out := call(t, fakeAnswer{status: 200, body: body}, "--exact-id", "--json", "900001"); code != 1 || out != "" {
+			t.Fatalf("exit %d, stdout %q; want 1 and nothing", code, out)
+		}
+	})
 	t.Run("a tile twice fails in T3, before exact selection", func(t *testing.T) {
 		i := strings.Index(page, `<div class="col border-0 product-item-lineal item-type-1">`)
 		j := strings.Index(page, `</div></body>`)
@@ -164,6 +191,23 @@ func TestSearchExactIDRejectsMisuse(t *testing.T) {
 			t.Fatalf("misuse reached Search: %v", spy.calls)
 		}
 	}
+}
+
+// runCLIBoth runs the real entry point and returns its exit code, stdout and
+// stderr.
+func runCLIBoth(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := os.Stderr
+	os.Stderr = w
+	code, out := runCLI(t, args...)
+	os.Stderr = prev
+	w.Close()
+	errOut, _ := io.ReadAll(r)
+	return code, out, string(errOut)
 }
 
 // blockedChild marks the child process of TestSearchExactIDBlocked.
