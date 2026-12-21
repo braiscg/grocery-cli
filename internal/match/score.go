@@ -57,11 +57,6 @@ func scoreOne(term string, termTokens []string, termSize Size, h store.Hit) Resu
 				r.RejectReason = "extra category tokens"
 				return r
 			}
-		} else if termSize.HasQty && len(prodTokens) > 1 && qualifiers[prodTokens[1]] {
-			// "Huevos de chocolate" for "huevos 12 unidades": one shared word is not
-			// enough to buy it once the quantity matches too. It stays a candidate.
-			r.RejectReason = "qualified product name"
-			return r
 		}
 	} else if len(extra) > len(termTokens) {
 		r.RejectReason = "extra category tokens"
@@ -86,10 +81,6 @@ func scoreOne(term string, termTokens []string, termSize Size, h store.Hit) Resu
 	_ = term
 	return r
 }
-
-// qualifiers right after the product word turn it into another product: "huevos
-// de chocolate", "leche con cacao".
-var qualifiers = map[string]bool{"de": true, "con": true, "sabor": true}
 
 func sizeDistance(want, got Size) int {
 	if !want.HasQty || !got.HasQty {

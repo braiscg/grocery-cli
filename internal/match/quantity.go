@@ -22,6 +22,10 @@ type Size struct {
 	// per-unit price is derived. A sized request rejects such a product, and an
 	// unclear request selects nothing.
 	Unclear bool
+	// Range is set for a weight or volume range, "800-1000 g": Grams/ML hold the
+	// upper bound so a sized request still compares as it did before, but the
+	// size is never exact and gives no per-unit price.
+	Range bool
 }
 
 const num = `\d+(?:[.,]\d+)?`
@@ -38,8 +42,11 @@ var (
 	countMultiRE = regexp.MustCompile(`(?i)\b(\d+)\s*[x×]\s*(\d+)\s*` + countWords + `\b\.?`)
 	// "12 uds" (Eroski), "12 unidades", "1 unidad", "1.000 uds".
 	countRE = regexp.MustCompile(`(?i)\b(\d+(?:\.\d{3})*)\s*` + countWords + `\b\.?`)
-	// A count given as a range, "4-6 unidades" or "6 a 12 uds", is no count.
-	countRangeRE = regexp.MustCompile(`(?i)\b\d+(?:\s*[-–—]\s*|\s+a\s+)\d+\s*` + countWords + `\b\.?`)
+	// A count given as a range, "4-6 unidades", "6 a 12 uds", "entre 4 y 6
+	// unidades", is no count.
+	countRangeRE = regexp.MustCompile(`(?i)(?:\b(?:entre|de)\s+)?\b\d+` + rangeSep + `\d+\s*` + countWords + `\b\.?`)
+	// A weight or volume range: "800-1000 g", "entre 800 g y 1 kg", "de 0,8 a 1 kg".
+	rangeSizeRE = regexp.MustCompile(`(?i)(?:\b(?:entre|de)\s+)?\b` + num + `\s*(?:(?:` + unitAlt + `)\b)?` + rangeSep + `(` + num + `)\s*(` + unitAlt + `)\b`)
 	// "docena", "una docena", "media docena", "1/2 docena", "1 1/2 docenas",
 	// "2,5 docenas", with an optional trailing "de" so "docena de huevos" leaves
 	// "huevos".
@@ -61,6 +68,7 @@ func foldText(s string) string {
 }
 
 const (
+	rangeSep   = `(?:\s*[-–—]\s*|\s+(?:a|y)\s+)`
 	countWords = `(?:unidades|unidad|uds|ud)`
 	itemWords  = `(?:unidades|unidad|uds|ud|botellas?|briks?|bricks?|latas?|envases?|tarros?)`
 )
@@ -98,6 +106,11 @@ func ParseSize(text string, unit string, pricePerUnit float64) Size {
 		return Size{Count: n, Packs: 1, HasQty: true}
 	} else if found {
 		return Size{Unclear: true}
+	}
+	if m := rangeSizeRE.FindStringSubmatch(text); m != nil {
+		s := sizeFromMatch(m[1], m[2])
+		s.Range = s.HasQty
+		return s
 	}
 	if m := sizeRE.FindStringSubmatch(text); m != nil {
 		if packWordRE.MatchString(text) {
@@ -196,7 +209,7 @@ func (s Size) PerItem() Size {
 // is what makes a 750ml bottle at €5.00 rank behind a 1L at €5.60. Returns false
 // when the pack size could not be parsed and no honest figure exists.
 func PerUnit(price float64, s Size) (value float64, unit string, ok bool) {
-	if price <= 0 || !s.HasQty {
+	if price <= 0 || !s.HasQty || s.Range {
 		return 0, "", false
 	}
 	switch {
@@ -213,7 +226,7 @@ func PerUnit(price float64, s Size) (value float64, unit string, ok bool) {
 // StripQuantity removes parsed quantity tokens so core product words remain.
 func StripQuantity(text string) string {
 	out := foldText(text)
-	for _, re := range []*regexp.Regexp{countRangeRE, multiRE, countMultiRE, countRE, dozenRE, sizeRE} {
+	for _, re := range []*regexp.Regexp{countRangeRE, rangeSizeRE, multiRE, countMultiRE, countRE, dozenRE, sizeRE} {
 		out = re.ReplaceAllString(out, " ")
 	}
 	f := strings.Fields(out)
@@ -302,7 +315,7 @@ func packCompatible(want, got Size) (bool, string) {
 // exactSize reports whether got is exactly the requested size in the requested
 // dimension, per item for a single request against a multipack.
 func exactSize(want, got Size) bool {
-	if !want.HasQty || !got.HasQty {
+	if !want.HasQty || !got.HasQty || got.Range {
 		return false
 	}
 	if want.Count > 0 || want.Packs > 1 {
