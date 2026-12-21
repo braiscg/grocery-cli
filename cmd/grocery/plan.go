@@ -2,50 +2,40 @@ package main
 
 import (
 	"bufio"
-	"errors"
+	"encoding/json"
 	"fmt"
-	"math"
 	"os"
-	"strconv"
+	"regexp"
 	"strings"
-
-	"github.com/jgalea/grocery-cli/internal/store"
 )
 
-// planStatus is what the store confirmed about one plan line.
-type planStatus string
+// pendingReason is why every line stays pending: no adapter can yet confirm a
+// product's ID, zone price and availability by ID alone (see #8).
+const pendingReason = "store cannot verify price and availability by ID yet"
 
-const (
-	planVerified   planStatus = "verified"     // ID, zone price and availability confirmed
-	planNotFound   planStatus = "not_found"    // the store confirmed the ID does not exist
-	planOutOfStock planStatus = "out_of_stock" // the store confirmed there is no stock
-	planPending    planStatus = "pending"      // not verified: unsupported, blocked, error or unknown data
-)
+// planQtyRe is the accepted quantity: 1 to 4 integer digits and up to 3
+// decimals, so it fits groceries (units or kg) and is printed exactly as read.
+var planQtyRe = regexp.MustCompile(`^([0-9]{1,4})(?:\.([0-9]{1,3}))?$`)
 
 type planLine struct {
-	ID       string     `json:"id"`
-	Qty      float64    `json:"qty"`
-	Status   planStatus `json:"status"`
-	Name     string     `json:"name,omitempty"`
-	Price    string     `json:"price,omitempty"`
-	Subtotal string     `json:"subtotal,omitempty"`
-	Reason   string     `json:"reason,omitempty"`
+	ID     string      `json:"id"`
+	Qty    json.Number `json:"qty"`
+	Status string      `json:"status"`
+	Reason string      `json:"reason"`
 }
 
-// planPreview is a read-only proposal. Total is set only when every line is
-// verified; otherwise it is null and KnownSubtotal covers the verified lines.
+// planPreview is a read-only proposal. Until a store can verify lines, every
+// line is pending, the plan is incomplete and there is no total.
 type planPreview struct {
-	Store         string     `json:"store"`
-	DryRun        bool       `json:"dryRun"`
-	Lines         []planLine `json:"lines"`
-	Complete      bool       `json:"complete"`
-	Total         *string    `json:"total"`
-	KnownSubtotal string     `json:"knownSubtotal"`
-	Currency      string     `json:"currency"`
+	Store    string     `json:"store"`
+	DryRun   bool       `json:"dryRun"`
+	Lines    []planLine `json:"lines"`
+	Complete bool       `json:"complete"`
+	Total    *string    `json:"total"`
 }
 
-// cmdPlan previews '<id> [qty]' lines for one explicit store. It only reads:
-// it never touches the cart, never searches by name and never changes store.
+// cmdPlan previews '<id> [qty]' lines for one explicit store. It makes no store
+// request: no cart access, no name search, no product lookup.
 func cmdPlan(args []string) error {
 	fs, cf := newCommonFlags("plan")
 	file := fs.String("f", "", "file with one '<id> [qty]' per line ('-' for stdin); else ids are positional")
@@ -62,8 +52,7 @@ func cmdPlan(args []string) error {
 	if err != nil {
 		return err
 	}
-	v, _ := st.(store.Verifier)
-	p := previewPlan(st.Key(), v, lines)
+	p := planPreview{Store: st.Key(), DryRun: true, Lines: lines}
 	done, err := emitStructured(cf, p)
 	if err != nil {
 		return err
@@ -71,111 +60,35 @@ func cmdPlan(args []string) error {
 	if !done {
 		printPlan(p)
 	}
-	if !p.Complete {
-		return fmt.Errorf("plan incomplete: %d of %d lines not verified", countUnverified(p), len(p.Lines))
-	}
-	return nil
-}
-
-// previewPlan gets only a Verifier, so it cannot reach cart writes or name
-// search. A nil v (store without verification) leaves every line pending. The
-// first failure that is not a confirmed absence stops further requests.
-func previewPlan(key string, v store.Verifier, lines []basketLine) planPreview {
-	p := planPreview{Store: key, DryRun: true, Currency: "EUR", Lines: make([]planLine, 0, len(lines))}
-	stop := ""
-	if v == nil {
-		stop = "store cannot verify price and availability by ID yet"
-	}
-	currency := ""
-	var known int64
-	for _, bl := range lines {
-		l := planLine{ID: bl.id, Qty: bl.qty, Status: planPending, Reason: stop}
-		if stop != "" {
-			p.Lines = append(p.Lines, l)
-			continue
-		}
-		pd, err := v.Verify(bl.id)
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			l.Status, l.Reason = planNotFound, "store confirmed the ID does not exist; alternatives need their own approval"
-		case errors.Is(err, store.ErrOutOfStock):
-			l.Status, l.Reason = planOutOfStock, "store confirmed no stock; alternatives need their own approval"
-		case err != nil:
-			l.Reason = err.Error()
-			stop = "not queried after an earlier failure: " + err.Error()
-		default:
-			l.Name = pd.Name
-			cur := strings.ToUpper(firstNonEmpty(pd.Currency, "EUR"))
-			switch {
-			case pd.ID != bl.id:
-				l.Reason = fmt.Sprintf("store answered for a different ID %q", pd.ID)
-			case !pd.Available:
-				l.Reason = "availability not confirmed"
-			case pd.Price <= 0 || math.IsNaN(pd.Price) || math.IsInf(pd.Price, 0):
-				l.Reason = "price not confirmed"
-			case currency != "" && cur != currency:
-				l.Reason = fmt.Sprintf("currency %s differs from %s", cur, currency)
-			default:
-				currency = cur
-				sub := lineCents(cents(pd.Price), bl.qty)
-				known += sub
-				l.Status, l.Reason = planVerified, ""
-				l.Price, l.Subtotal = centsStr(cents(pd.Price)), centsStr(sub)
-			}
-		}
-		p.Lines = append(p.Lines, l)
-	}
-	if currency != "" {
-		p.Currency = currency
-	}
-	p.KnownSubtotal = centsStr(known)
-	p.Complete = countUnverified(p) == 0
-	if p.Complete {
-		t := p.KnownSubtotal
-		p.Total = &t
-	}
-	return p
-}
-
-func countUnverified(p planPreview) int {
-	n := 0
-	for _, l := range p.Lines {
-		if l.Status != planVerified {
-			n++
-		}
-	}
-	return n
+	return fmt.Errorf("plan incomplete: %d of %d lines pending", len(lines), len(lines))
 }
 
 func printPlan(p planPreview) {
-	sym := currencySymbol(p.Currency)
 	fmt.Printf("Plan preview for %s (dry run: nothing is written to the cart)\n", p.Store)
 	for _, l := range p.Lines {
-		switch l.Status {
-		case planVerified:
-			fmt.Printf("  [%s] %s — %s × %s%s = %s%s\n", l.ID, l.Name, fmtQty(l.Qty), l.Price, sym, l.Subtotal, sym)
-		default:
-			fmt.Printf("  [%s] × %s  %s: %s\n", l.ID, fmtQty(l.Qty), strings.ToUpper(string(l.Status)), l.Reason)
-		}
+		fmt.Printf("  [%s] × %s  PENDING: %s\n", l.ID, l.Qty, l.Reason)
 	}
-	if p.Total != nil {
-		fmt.Printf("  total: %s%s  (%s)\n", *p.Total, sym, plural(len(p.Lines), "line", "lines"))
-		return
-	}
-	fmt.Printf("  total: INCOMPLETE — %d of %s not verified; verified lines add up to %s%s\n",
-		countUnverified(p), plural(len(p.Lines), "line", "lines"), p.KnownSubtotal, sym)
+	fmt.Printf("  total: INCOMPLETE — %s pending, no total\n", plural(len(p.Lines), "line", "lines"))
 }
 
-// collectPlanLines reads the same '<id> [qty]' format as `total`, but rejects
-// what `total` silently repairs: a bad quantity, extra fields or a repeated ID
-// would otherwise change what the plan proposes.
-func collectPlanLines(file string, positional []string) ([]basketLine, error) {
+// collectPlanLines reads the '<id> [qty]' format of `total` from a file or
+// stdin, or takes IDs as positional arguments with quantity 1, never both. It
+// rejects what `total` silently repairs: a bad quantity, extra fields or a
+// repeated ID would otherwise change what the plan proposes.
+func collectPlanLines(file string, positional []string) ([]planLine, error) {
+	if file != "" && len(positional) > 0 {
+		return nil, fmt.Errorf("use either -f <file> or IDs as arguments, not both")
+	}
 	var raw []string
 	if file == "" {
 		for _, a := range positional {
-			if s := strings.TrimSpace(a); s != "" {
-				raw = append(raw, s)
+			if strings.TrimSpace(a) == "" {
+				return nil, fmt.Errorf("empty ID argument")
 			}
+			if f := strings.Fields(a); len(f) > 1 {
+				return nil, fmt.Errorf("argument %q: pass one ID per argument, or quantities with -f", a)
+			}
+			raw = append(raw, strings.TrimSpace(a))
 		}
 	} else {
 		r, closer, err := openSource(file)
@@ -192,35 +105,54 @@ func collectPlanLines(file string, positional []string) ([]basketLine, error) {
 			return nil, err
 		}
 	}
-	var out []basketLine
+	var out []planLine
 	seen := map[string]bool{}
 	for i, line := range raw {
 		if line == "" {
 			continue
 		}
 		f := strings.Fields(line)
-		bl := basketLine{id: f[0], qty: 1}
-		if file == "" && len(f) > 1 {
-			return nil, fmt.Errorf("argument %q: pass one ID per argument, or quantities with -f", line)
-		}
 		if len(f) > 2 {
 			return nil, fmt.Errorf("line %d: want '<id> [qty]', got %q", i+1, line)
 		}
+		l := planLine{ID: f[0], Qty: "1", Status: "pending", Reason: pendingReason}
 		if len(f) == 2 {
-			q, err := strconv.ParseFloat(f[1], 64)
-			if err != nil || q <= 0 || math.IsNaN(q) || math.IsInf(q, 0) {
-				return nil, fmt.Errorf("line %d: quantity %q must be a positive number", i+1, f[1])
+			q, err := parsePlanQty(f[1])
+			if err != nil {
+				return nil, fmt.Errorf("line %d: %w", i+1, err)
 			}
-			bl.qty = q
+			l.Qty = q
 		}
-		if seen[bl.id] {
-			return nil, fmt.Errorf("line %d: ID %s appears twice; give one line per product", i+1, bl.id)
+		if seen[l.ID] {
+			return nil, fmt.Errorf("line %d: ID %s appears twice; give one line per product", i+1, l.ID)
 		}
-		seen[bl.id] = true
-		out = append(out, bl)
+		seen[l.ID] = true
+		out = append(out, l)
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("no plan lines (use -f file, stdin, or '<id> [<id>...]' args)")
 	}
 	return out, nil
+}
+
+// parsePlanQty accepts a positive quantity of at most 9999.999 with up to 3
+// decimals and returns it in canonical form ("02.50" → "2.5"), so no output
+// format can print a different value than the one read.
+func parsePlanQty(s string) (json.Number, error) {
+	m := planQtyRe.FindStringSubmatch(s)
+	if m == nil {
+		return "", fmt.Errorf("quantity %q must be a positive number up to 9999.999 with at most 3 decimals", s)
+	}
+	whole := strings.TrimLeft(m[1], "0")
+	frac := strings.TrimRight(m[2], "0")
+	if whole == "" && frac == "" {
+		return "", fmt.Errorf("quantity %q must be greater than 0", s)
+	}
+	if whole == "" {
+		whole = "0"
+	}
+	if frac != "" {
+		return json.Number(whole + "." + frac), nil
+	}
+	return json.Number(whole), nil
 }

@@ -128,10 +128,12 @@ COMMANDS:
                             --detail         show the matched product per item
                             --eco
   total [-f file]           deterministic basket total from '<id> [qty]' lines
-  plan [-f file]            read-only plan preview from '<id> [qty]' lines for one
-                            explicit --store; never writes the cart, never searches
-                            by name. Lines the store cannot verify stay pending and
-                            the total is marked incomplete.
+  plan [-f file | <id>...]  read-only plan preview for one explicit --store: '<id> [qty]'
+                            lines from a file or stdin (-f -), or IDs as arguments with
+                            qty 1, not both. qty: >0, up to 9999.999, at most 3
+                            decimals. Never writes the cart or searches by name. No
+                            store can verify lines yet, so every line is pending, there
+                            is no total and the command exits 1.
   product <id>              product detail (price, brand, origin, ingredients, nutrition)
   categories [--id N]       category tree, or one category's products with --id
                             --depth N, --limit N, --eco, --cheapest
