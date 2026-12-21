@@ -236,6 +236,20 @@ func TestQuantityReview(t *testing.T) {
 		{"leche 6 litros", "Leche en polvo 6 x 1 kilo", false, 0.5, "kg"},
 		{"leche 1 litro", "Leche, pack 6 unidades de 1 litro", true, 0.5, "L"},
 		{"leche 1 litro", "Leche, pack 1 litro", false, 0, ""},
+		// Review of 177e0c3: ranges, mixed dozens and homonyms.
+		{"huevos 12 unidades", "Huevos, 6-12 uds", false, 0, ""},
+		{"kiwi 6 unidades", "Kiwi, bandeja 4-6 unidades", false, 0, ""},
+		{"kiwi 6 unidades", "Kiwi, bandeja 4 a 6 unidades", false, 0, ""},
+		{"huevos 18 unidades", "Huevos, 1½ docenas", true, 3.0 / 18, "each"},
+		{"huevos 18 unidades", "Huevos, 1 1/2 docenas", true, 3.0 / 18, "each"},
+		{"huevos 1½ docenas", "Huevos, cartón 6 uds", false, 0.5, "each"},
+		{"huevos 1/5 docena", "Huevos, cartón 6 uds", false, 0.5, "each"},
+		{"huevos 6-12 uds", "Huevos, cartón 12 uds", false, 0.25, "each"},
+		{"huevos 12 unidades", "Huevos de chocolate, bolsa 12 uds", false, 0.25, "each"},
+		{"leche 1 litro", "Leche con cacao, brik 1 litro", false, 3, "L"},
+		{"huevos 12 unidades", "Huevos frescos de gallinas camperas, 12 uds", true, 0.25, "each"},
+		// Weight ranges keep the pre-#5 reading of the upper bound.
+		{"tomate 1kg", "Tomate, bandeja 800-1000 g", true, 3, "kg"},
 	}
 	for _, tc := range tests {
 		h := store.Hit{ID: "x", Name: tc.name, Price: 3}
@@ -257,6 +271,16 @@ func TestQuantityReview(t *testing.T) {
 // the 2× band is cheaper per litre. The multipack contract still holds: a pack of
 // bottles of the requested size competes on €/L.
 func TestSelectPrefersExactSize(t *testing.T) {
+	// A store's reference unit (€/kg) is no sale size: "Arroz" with only a €4/kg
+	// reference is not the exact 1kg pack, so the 900 g pack at €2/kg still wins.
+	ref := []store.Hit{
+		{ID: "quarter", Name: "Arroz", Price: 1, Unit: "kg", PricePerUnit: 4},
+		{ID: "near", Name: "Arroz 900 g", Price: 1.8, Unit: "kg", PricePerUnit: 2},
+	}
+	if got, _ := Select("arroz 1kg", ref); got.ID != "near" {
+		t.Errorf("Select(arroz 1kg) = %q, want near", got.ID)
+	}
+
 	hits := []store.Hit{
 		{ID: "bottle", Name: "Leche entera PULEVA, botella 1,5 litros", Price: 1.79},
 		{ID: "pack1l", Name: "Leche entera EROSKI, pack 6x1 litro", Price: 5.40},

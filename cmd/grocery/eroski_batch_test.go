@@ -10,19 +10,26 @@ import (
 	"testing"
 )
 
-// eroskiFixtures answers every Eroski search with a synthetic page from testdata,
-// chosen by the query, so the CLI runs its normal path without the network.
-type eroskiFixtures struct{ t *testing.T }
+// storeFixtures answers every search with a synthetic page from testdata, chosen
+// by host and query, so the CLI runs its normal path without the network.
+type storeFixtures struct{ t *testing.T }
 
-func (f eroskiFixtures) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.Host != "supermercado.eroski.es" {
+func (f storeFixtures) RoundTrip(req *http.Request) (*http.Response, error) {
+	var file string
+	switch req.URL.Host {
+	case "supermercado.eroski.es":
+		file = "eroski_synthetic_huevos.html"
+		for _, w := range []string{"leche", "kiwi"} {
+			if strings.Contains(req.URL.Query().Get("q"), w) {
+				file = "eroski_synthetic_" + w + ".html"
+			}
+		}
+	case "www.compraonline.alcampo.es":
+		file = "alcampo_synthetic_arroz.json"
+	default:
 		f.t.Fatalf("unexpected request to %s", req.URL.Host)
 	}
-	name := "huevos"
-	if strings.Contains(req.URL.Query().Get("q"), "leche") {
-		name = "leche"
-	}
-	body, err := os.ReadFile("testdata/eroski_synthetic_" + name + ".html")
+	body, err := os.ReadFile("testdata/" + file)
 	if err != nil {
 		return nil, err
 	}
@@ -36,9 +43,12 @@ func (f eroskiFixtures) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // runJSON runs the CLI against the fixtures and decodes its JSON output.
 func runJSON(t *testing.T, v any, args ...string) {
+	if args[0] != "--store" {
+		args = append([]string{"--store", "eroski"}, args...)
+	}
 	t.Helper()
 	saved := http.DefaultTransport
-	http.DefaultTransport = eroskiFixtures{t}
+	http.DefaultTransport = storeFixtures{t}
 	defer func() { http.DefaultTransport = saved }()
 
 	r, w, err := os.Pipe()
@@ -49,7 +59,7 @@ func runJSON(t *testing.T, v any, args ...string) {
 	os.Stdout = w
 	done := make(chan []byte)
 	go func() { b, _ := io.ReadAll(r); done <- b }()
-	run(append([]string{"--store", "eroski"}, args...))
+	run(args)
 	os.Stdout = stdout
 	w.Close()
 	out := <-done
@@ -85,6 +95,14 @@ func TestEroskiBatchQuantities(t *testing.T) {
 		{"1/2 docena de huevos", "900001"},
 		{"huevos 24 unidades", "900003"},
 		{"huevos 30 unidades", ""},
+		// 1½ docenas is 18 eggs, not 6.
+		{"huevos 1½ docenas", "900008"},
+		{"huevos 18 unidades", "900008"},
+		// A fifth of a dozen is no whole number of eggs: nothing is bought.
+		{"huevos 1/5 docena", ""},
+		{"huevos 6-12 unidades", ""},
+		// A tray of "4-6" kiwis is no count of six.
+		{"kiwi 6 unidades", "900202"},
 		{"leche 1 litro", "900101"},
 		// The 6x1L pack is exact per brik and cheaper per litre: the contract
 		// that lets "water 1.5L" buy a 6x1.5L pack.
@@ -150,4 +168,39 @@ func TestEroskiSearchKeepsStorePrice(t *testing.T) {
 		}
 	}
 	t.Fatalf("search lost the 12-egg box: %+v", hits)
+}
+
+// A box sold as a range ("6-12 uds") or a single-word homonym ("Huevos de
+// chocolate") is listed for review, never picked, even when cheaper per egg.
+func TestEroskiBatchKeepsUnclearForReview(t *testing.T) {
+	var rows []batchRow
+	runJSON(t, &rows, "batch", "huevos 12 unidades", "--json", "--candidates", "10")
+	reasons := map[string]string{}
+	for _, c := range rows[0].Candidates {
+		if c.Passed {
+			reasons[c.ID] = "passed"
+		} else {
+			reasons[c.ID] = c.RejectReason
+		}
+	}
+	for id, want := range map[string]string{
+		"900005": "count unknown",
+		"900006": "qualified product name",
+		"900007": "pack size unclear",
+	} {
+		if reasons[id] != want {
+			t.Errorf("%s: %q, want %q", id, reasons[id], want)
+		}
+	}
+}
+
+// Alcampo reports €/kg for every hit. That reference unit is no sale size, so it
+// must not make an unsized "Arroz" look like the exact 1kg pack: the 900 g pack
+// at €2/kg wins, as it did before #5.
+func TestAlcampoReferenceUnitIsNotASaleSize(t *testing.T) {
+	var rows []batchRow
+	runJSON(t, &rows, "--store", "alcampo", "batch", "arroz 1kg", "--json", "--candidates", "10")
+	if rows[0].Product == nil || rows[0].Product.ID != "near" {
+		t.Fatalf("batch arroz 1kg = %+v, want near", rows[0].Product)
+	}
 }
