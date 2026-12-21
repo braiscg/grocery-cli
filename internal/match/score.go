@@ -57,6 +57,11 @@ func scoreOne(term string, termTokens []string, termSize Size, h store.Hit) Resu
 				r.RejectReason = "extra category tokens"
 				return r
 			}
+		} else if termSize.HasQty && len(prodTokens) > 1 && qualifiers[prodTokens[1]] {
+			// "Huevos de chocolate" for "huevos 12 unidades": one shared word is not
+			// enough to buy it once the quantity matches too. It stays a candidate.
+			r.RejectReason = "qualified product name"
+			return r
 		}
 	} else if len(extra) > len(termTokens) {
 		r.RejectReason = "extra category tokens"
@@ -81,6 +86,10 @@ func scoreOne(term string, termTokens []string, termSize Size, h store.Hit) Resu
 	_ = term
 	return r
 }
+
+// qualifiers right after the product word turn it into another product: "huevos
+// de chocolate", "leche con cacao".
+var qualifiers = map[string]bool{"de": true, "con": true, "sabor": true}
 
 func sizeDistance(want, got Size) int {
 	if !want.HasQty || !got.HasQty {
@@ -146,11 +155,13 @@ func Select(term string, hits []store.Hit) (store.Hit, bool) {
 // preferExact keeps only the hits whose size is exactly the requested one, when
 // any is. "leche entera 1,5 litros" then buys the 1.5L bottle, not a 6x1L pack
 // that is cheaper per litre but holds bottles of another size. A 6x1.5L pack is
-// still exact per bottle, so it competes with the single bottle on €/L.
+// still exact per bottle, so it competes with the single bottle on €/L. Only the
+// sale size in the name counts: a store's €/kg reference unit says nothing about
+// what the pack holds.
 func preferExact(want Size, rs []Result) []Result {
 	var exact []Result
 	for _, r := range rs {
-		if exactSize(want, ParseSize(r.Hit.Name, r.Hit.Unit, r.Hit.PricePerUnit)) {
+		if exactSize(want, ParseSize(r.Hit.Name, "", 0)) {
 			exact = append(exact, r)
 		}
 	}
@@ -216,7 +227,7 @@ func TopCandidates(term string, hits []store.Hit, n int) []Result {
 	scored := ScoreAll(term, hits)
 	termSize := ParseSize(term, "", 0)
 	exact := func(r Result) bool {
-		return r.Passed && exactSize(termSize, ParseSize(r.Hit.Name, r.Hit.Unit, r.Hit.PricePerUnit))
+		return r.Passed && exactSize(termSize, ParseSize(r.Hit.Name, "", 0))
 	}
 	sort.SliceStable(scored, func(i, j int) bool {
 		a, b := scored[i], scored[j]

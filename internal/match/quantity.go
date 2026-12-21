@@ -17,8 +17,10 @@ type Size struct {
 	Count  float64 // counted items ("12 uds", "docena", "eggs 12"); 0 if not counted
 	Packs  float64 // items in the pack; 1 for a single
 	HasQty bool
-	// Unclear is set when the text states an amount but not what the price buys,
-	// as in "pack 1 litro": no size is derived, and a sized request rejects it.
+	// Unclear is set when the text states an amount that does not pin down what
+	// the price buys: "pack 1 litro", "4-6 unidades", "1/5 docena". No size or
+	// per-unit price is derived. A sized request rejects such a product, and an
+	// unclear request selects nothing.
 	Unclear bool
 }
 
@@ -36,16 +38,27 @@ var (
 	countMultiRE = regexp.MustCompile(`(?i)\b(\d+)\s*[x×]\s*(\d+)\s*` + countWords + `\b\.?`)
 	// "12 uds" (Eroski), "12 unidades", "1 unidad", "1.000 uds".
 	countRE = regexp.MustCompile(`(?i)\b(\d+(?:\.\d{3})*)\s*` + countWords + `\b\.?`)
-	// "docena", "una docena", "media docena", "1/2 docena", "2,5 docenas", with an
-	// optional trailing "de" so "docena de huevos" leaves "huevos".
-	dozenRE = regexp.MustCompile(`(?i)(?:\b(\d+\s*/\s*\d+|` + num + `)\s*|\b(media|una|un)\s+)?\bdocenas?\b(?:\s+de\b)?`)
+	// A count given as a range, "4-6 unidades" or "6 a 12 uds", is no count.
+	countRangeRE = regexp.MustCompile(`(?i)\b\d+(?:\s*[-–—]\s*|\s+a\s+)\d+\s*` + countWords + `\b\.?`)
+	// "docena", "una docena", "media docena", "1/2 docena", "1 1/2 docenas",
+	// "2,5 docenas", with an optional trailing "de" so "docena de huevos" leaves
+	// "huevos".
+	dozenRE    = regexp.MustCompile(`(?i)(?:\b(\d+\s+\d+\s*/\s*\d+|\d+\s*/\s*\d+|` + num + `)\s*|\b(media|una|un)\s+)?\bdocenas?\b(?:\s+de\b)?`)
+	fractionRE = regexp.MustCompile(`^(?:(\d+)\s+)?(\d+)\s*/\s*(\d+)$`)
 	// A pack word with a single size and no composition ("pack 1 litro") hides how
 	// many items the price buys, so no size is derived from it.
 	packWordRE = regexp.MustCompile(`(?i)\b(?:pack|lote|multipack)\b`)
 
 	// Non-breaking and other fixed-width spaces that \s does not match.
-	spaceFold = strings.NewReplacer("\u00a0", " ", "\u202f", " ", "\u2007", " ", "½", " 1/2 ")
+	spaceFold = strings.NewReplacer("\u00a0", " ", "\u202f", " ", "\u2007", " ")
+	// "1½" keeps its whole part; a lone "½" is a half.
+	mixedHalfRE = regexp.MustCompile(`(\d+)\s*½`)
+	halfFold    = strings.NewReplacer("½", " 1/2 ")
 )
+
+func foldText(s string) string {
+	return halfFold.Replace(mixedHalfRE.ReplaceAllString(spaceFold.Replace(s), "${1},5"))
+}
 
 const (
 	countWords = `(?:unidades|unidad|uds|ud)`
@@ -58,7 +71,10 @@ const (
 // (360 g)" is six items), and a quantity it cannot pin down yields no size rather
 // than a guessed one, so no per-unit price is derived from it.
 func ParseSize(text string, unit string, pricePerUnit float64) Size {
-	text = strings.TrimSpace(spaceFold.Replace(text))
+	text = strings.TrimSpace(foldText(text))
+	if countRangeRE.MatchString(text) {
+		return Size{Unclear: true}
+	}
 	if m := multiRE.FindStringSubmatch(text); m != nil {
 		packs, _ := strconv.ParseFloat(m[1], 64)
 		if packs > 0 {
@@ -78,8 +94,10 @@ func ParseSize(text string, unit string, pricePerUnit float64) Size {
 			return Size{Count: packs * each, Packs: packs, HasQty: true}
 		}
 	}
-	if n, ok := parseCount(text); ok {
+	if n, found := parseCount(text); n > 0 {
 		return Size{Count: n, Packs: 1, HasQty: true}
+	} else if found {
+		return Size{Unclear: true}
 	}
 	if m := sizeRE.FindStringSubmatch(text); m != nil {
 		if packWordRE.MatchString(text) {
@@ -108,12 +126,13 @@ func ParseSize(text string, unit string, pricePerUnit float64) Size {
 	return Size{}
 }
 
-// parseCount reads "12 uds" or a dozen expression. A dozen whose multiplier is
-// not a whole number of items ("1/3 docena") is not a count.
-func parseCount(text string) (float64, bool) {
+// parseCount reads "12 uds" or a dozen expression. found reports that the text
+// states a count; n is 0 when that count is no whole number of items, as in
+// "1/5 docena".
+func parseCount(text string) (n float64, found bool) {
 	if m := countRE.FindStringSubmatch(text); m != nil {
 		n, _ := strconv.ParseFloat(strings.ReplaceAll(m[1], ".", ""), 64)
-		return n, n > 0
+		return n, true
 	}
 	m := dozenRE.FindStringSubmatch(text)
 	if m == nil {
@@ -124,20 +143,20 @@ func parseCount(text string) (float64, bool) {
 	case strings.EqualFold(m[2], "media"):
 		k = 0.5
 	case m[1] != "":
-		if a, b, ok := strings.Cut(m[1], "/"); ok {
-			x, _ := strconv.ParseFloat(strings.TrimSpace(a), 64)
-			y, _ := strconv.ParseFloat(strings.TrimSpace(b), 64)
+		if f := fractionRE.FindStringSubmatch(m[1]); f != nil {
+			whole, _ := strconv.ParseFloat("0"+f[1], 64)
+			x, _ := strconv.ParseFloat(f[2], 64)
+			y, _ := strconv.ParseFloat(f[3], 64)
 			if y == 0 {
-				return 0, false
+				return 0, true
 			}
-			k = x / y
+			k = whole + x/y
 		} else {
 			k, _ = strconv.ParseFloat(strings.ReplaceAll(m[1], ",", "."), 64)
 		}
 	}
-	n := 12 * k
-	if n <= 0 || n != math.Trunc(n) {
-		return 0, false
+	if n = 12 * k; n <= 0 || n != math.Trunc(n) {
+		return 0, true
 	}
 	return n, true
 }
@@ -193,8 +212,8 @@ func PerUnit(price float64, s Size) (value float64, unit string, ok bool) {
 
 // StripQuantity removes parsed quantity tokens so core product words remain.
 func StripQuantity(text string) string {
-	out := spaceFold.Replace(text)
-	for _, re := range []*regexp.Regexp{multiRE, countMultiRE, countRE, dozenRE, sizeRE} {
+	out := foldText(text)
+	for _, re := range []*regexp.Regexp{countRangeRE, multiRE, countMultiRE, countRE, dozenRE, sizeRE} {
 		out = re.ReplaceAllString(out, " ")
 	}
 	f := strings.Fields(out)
@@ -222,6 +241,8 @@ func StripQuantity(text string) string {
 //     whose contents the name leaves unclear never passes a sized request.
 func SizeCompatible(want, got Size) (ok bool, reason string) {
 	switch {
+	case want.Unclear:
+		return false, "requested quantity unclear"
 	case !want.HasQty:
 		return true, ""
 	case got.Unclear:
