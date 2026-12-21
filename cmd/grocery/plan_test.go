@@ -111,18 +111,18 @@ func checkLines(t *testing.T, p map[string]any, want []wantLine) {
 // no total, and no request leaves the process.
 func TestPlanEroskiStaysPendingOffline(t *testing.T) {
 	noNetwork(t)
-	f := planFile(t, "# lista\n00123 2.50\n\nA-7 0.125 # peso\n9 9999.999\n")
-	want := []wantLine{{"00123", "2.5"}, {"A-7", "0.125"}, {"9", "9999.999"}}
+	f := planFile(t, "# lista\n00123 2.50\n\nA-7 0.125 # peso\n9 9999.999\n007 00001\n008 0002.50\n009 00009999.999\n010 0.5\n")
+	want := []wantLine{{"00123", "2.5"}, {"A-7", "0.125"}, {"9", "9999.999"}, {"007", "1"}, {"008", "2.5"}, {"009", "9999.999"}, {"010", "0.5"}}
 	checkLines(t, planJSON(t, "--store", "eroski", "plan", "-f", f), want)
 
 	code, out := runCLI(t, "--store", "eroski", "plan", "-f", f)
-	for _, s := range []string{"[00123] × 2.5  PENDING", "[A-7] × 0.125  PENDING", "[9] × 9999.999  PENDING", "total: INCOMPLETE"} {
+	for _, s := range []string{"[00123] × 2.5  PENDING", "[A-7] × 0.125  PENDING", "[9] × 9999.999  PENDING", "[007] × 1  PENDING", "[008] × 2.5  PENDING", "[009] × 9999.999  PENDING", "total: INCOMPLETE"} {
 		if code != 1 || !strings.Contains(out, s) {
 			t.Fatalf("exit %d, text output lacks %q:\n%s", code, s, out)
 		}
 	}
 	code, out = runCLI(t, "--store", "eroski", "plan", "-f", f, "--toon")
-	for _, s := range []string{`"00123",2.5,`, "A-7,0.125,", `"9",9999.999,`, "total: null"} {
+	for _, s := range []string{`"00123",2.5,`, "A-7,0.125,", `"9",9999.999,`, `"007",1,`, `"008",2.5,`, `"009",9999.999,`, "total: null"} {
 		if code != 1 || !strings.Contains(out, s) {
 			t.Fatalf("exit %d, TOON output lacks %q:\n%s", code, s, out)
 		}
@@ -206,26 +206,34 @@ func TestPlanRejectsAmbiguousInput(t *testing.T) {
 	useStore(t, spy)
 	file := func(body string) []string { return []string{"--store", "eroski", "plan", "-f", planFile(t, body)} }
 	cases := map[string][]string{
-		"no store":             {"plan", "1"},
-		"file and positionals": append(file("123 2\n"), "456"),
-		"stdin and positional": {"--store", "eroski", "plan", "-f", "-", "456"},
-		"qty 1e20":             file("001 1e20\n"),
-		"qty 2^53+1":           file("001 9007199254740993\n"),
-		"qty over range":       file("1 10000\n"),
-		"qty four decimals":    file("1 0.0001\n"),
-		"qty zero":             file("1 0\n"),
-		"qty zero decimals":    file("1 0.000\n"),
-		"qty negative":         file("1 -1\n"),
-		"qty sign":             file("1 +1\n"),
-		"qty no integer part":  file("1 .5\n"),
-		"qty trailing point":   file("1 1.\n"),
-		"qty comma":            file("1 1,5\n"),
-		"qty word":             file("1 2x\n"),
-		"extra fields":         file("1 2 leche\n"),
-		"duplicate id":         file("1\n1 2\n"),
-		"duplicate positional": {"--store", "eroski", "plan", "1", "1"},
-		"empty list":           file("# nada\n"),
-		"qty positional":       {"--store", "eroski", "plan", "1 2"},
+		"no store":                          {"plan", "1"},
+		"file and positionals":              append(file("123 2\n"), "456"),
+		"stdin and positional":              {"--store", "eroski", "plan", "-f", "-", "456"},
+		"-f= alone":                         {"--store", "eroski", "plan", "-f="},
+		"-f= and positional":                {"--store", "eroski", "plan", "-f=", "456"},
+		"positional and -f=":                {"--store", "eroski", "plan", "456", "-f="},
+		"-f empty alone":                    {"--store", "eroski", "plan", "-f", ""},
+		"-f empty positional":               {"--store", "eroski", "plan", "-f", "", "456"},
+		"--f= and positional":               {"--store", "eroski", "plan", "--f=", "456"},
+		"qty over range zeros":              file("1 010000\n"),
+		"qty too many decimals after zeros": file("1 0001.0001\n"),
+		"qty 1e20":                          file("001 1e20\n"),
+		"qty 2^53+1":                        file("001 9007199254740993\n"),
+		"qty over range":                    file("1 10000\n"),
+		"qty four decimals":                 file("1 0.0001\n"),
+		"qty zero":                          file("1 0\n"),
+		"qty zero decimals":                 file("1 0.000\n"),
+		"qty negative":                      file("1 -1\n"),
+		"qty sign":                          file("1 +1\n"),
+		"qty no integer part":               file("1 .5\n"),
+		"qty trailing point":                file("1 1.\n"),
+		"qty comma":                         file("1 1,5\n"),
+		"qty word":                          file("1 2x\n"),
+		"extra fields":                      file("1 2 leche\n"),
+		"duplicate id":                      file("1\n1 2\n"),
+		"duplicate positional":              {"--store", "eroski", "plan", "1", "1"},
+		"empty list":                        file("# nada\n"),
+		"qty positional":                    {"--store", "eroski", "plan", "1 2"},
 	}
 	for name, args := range cases {
 		t.Setenv("GROCERY_STORE", "")
@@ -241,5 +249,30 @@ func TestPlanRejectsAmbiguousInput(t *testing.T) {
 	}
 	if len(spy.calls) != 0 {
 		t.Fatalf("invalid input reached the store: %v", spy.calls)
+	}
+}
+
+// `grocery help` and `grocery plan --help` show the same plan grammar.
+func TestPlanHelpIsShared(t *testing.T) {
+	fs, _, _ := newPlanFlags()
+	var b strings.Builder
+	fs.SetOutput(&b)
+	fs.Usage()
+	if !strings.Contains(b.String(), planHelp) {
+		t.Fatalf("plan --help lacks the plan grammar:\n%s", b.String())
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := os.Stderr
+	os.Stderr = w
+	usage()
+	os.Stderr = prev
+	w.Close()
+	global, _ := io.ReadAll(r)
+	if strings.Count(string(global), planHelp) != 1 {
+		t.Fatalf("global help must contain the plan grammar once:\n%s", global)
 	}
 }

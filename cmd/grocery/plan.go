@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"regexp"
@@ -13,9 +14,21 @@ import (
 // product's ID, zone price and availability by ID alone (see #8).
 const pendingReason = "store cannot verify price and availability by ID yet"
 
-// planQtyRe is the accepted quantity: 1 to 4 integer digits and up to 3
-// decimals, so it fits groceries (units or kg) and is printed exactly as read.
-var planQtyRe = regexp.MustCompile(`^([0-9]{1,4})(?:\.([0-9]{1,3}))?$`)
+// planHelp is the plan grammar, shown both by `grocery help` and by
+// `grocery plan --help`.
+const planHelp = `  plan -f <file> | <id>...  read-only plan preview for one explicit --store
+                            -f <file>: one '<id> [qty]' per line, '#' comments ok;
+                            -f - reads stdin. Or IDs as arguments, qty 1. Not both.
+                            qty: digits with an optional '.' and 1-3 decimals
+                            (2, 0.125, 0002.50 = 2.5); greater than 0, up to 9999.999.
+                            Never writes the cart or searches by name. No store can
+                            verify lines yet: every line is pending, there is no
+                            total and the command exits 1.
+`
+
+// planQtyRe is the quantity grammar: digits, then optionally '.' and 1 to 3
+// decimals. Range is checked after dropping leading zeros.
+var planQtyRe = regexp.MustCompile(`^([0-9]+)(?:\.([0-9]{1,3}))?$`)
 
 type planLine struct {
 	ID     string      `json:"id"`
@@ -37,14 +50,15 @@ type planPreview struct {
 // cmdPlan previews '<id> [qty]' lines for one explicit store. It makes no store
 // request: no cart access, no name search, no product lookup.
 func cmdPlan(args []string) error {
-	fs, cf := newCommonFlags("plan")
-	file := fs.String("f", "", "file with one '<id> [qty]' per line ('-' for stdin); else ids are positional")
+	fs, cf, file := newPlanFlags()
 	parseFlags(fs, args)
+	fileSet := false
+	fs.Visit(func(f *flag.Flag) { fileSet = fileSet || f.Name == "f" })
 
 	if cf.store == "" && os.Getenv("GROCERY_STORE") == "" {
 		return fmt.Errorf("plan needs an explicit store: --store <key> or GROCERY_STORE")
 	}
-	lines, err := collectPlanLines(*file, fs.Args())
+	lines, err := collectPlanLines(fileSet, *file, fs.Args())
 	if err != nil {
 		return err
 	}
@@ -63,6 +77,16 @@ func cmdPlan(args []string) error {
 	return fmt.Errorf("plan incomplete: %d of %d lines pending", len(lines), len(lines))
 }
 
+func newPlanFlags() (*flag.FlagSet, *common, *string) {
+	fs, cf := newCommonFlags("plan")
+	file := fs.String("f", "", "file with one '<id> [qty]' per line ('-' for stdin)")
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), "usage: grocery --store <key> plan [--json|--toon] -f <file> | <id>...\n\n"+planHelp+"\nflags:\n")
+		fs.PrintDefaults()
+	}
+	return fs, cf, file
+}
+
 func printPlan(p planPreview) {
 	fmt.Printf("Plan preview for %s (dry run: nothing is written to the cart)\n", p.Store)
 	for _, l := range p.Lines {
@@ -75,12 +99,15 @@ func printPlan(p planPreview) {
 // stdin, or takes IDs as positional arguments with quantity 1, never both. It
 // rejects what `total` silently repairs: a bad quantity, extra fields or a
 // repeated ID would otherwise change what the plan proposes.
-func collectPlanLines(file string, positional []string) ([]planLine, error) {
-	if file != "" && len(positional) > 0 {
+func collectPlanLines(fileSet bool, file string, positional []string) ([]planLine, error) {
+	if fileSet && file == "" {
+		return nil, fmt.Errorf("-f needs a file path ('-' for stdin)")
+	}
+	if fileSet && len(positional) > 0 {
 		return nil, fmt.Errorf("use either -f <file> or IDs as arguments, not both")
 	}
 	var raw []string
-	if file == "" {
+	if !fileSet {
 		for _, a := range positional {
 			if strings.TrimSpace(a) == "" {
 				return nil, fmt.Errorf("empty ID argument")
@@ -135,16 +162,19 @@ func collectPlanLines(file string, positional []string) ([]planLine, error) {
 	return out, nil
 }
 
-// parsePlanQty accepts a positive quantity of at most 9999.999 with up to 3
-// decimals and returns it in canonical form ("02.50" → "2.5"), so no output
-// format can print a different value than the one read.
+// parsePlanQty accepts the planHelp grammar and returns the quantity in
+// canonical form ("0002.50" → "2.5"), so no output format can print a
+// different value than the one read.
 func parsePlanQty(s string) (json.Number, error) {
 	m := planQtyRe.FindStringSubmatch(s)
 	if m == nil {
-		return "", fmt.Errorf("quantity %q must be a positive number up to 9999.999 with at most 3 decimals", s)
+		return "", fmt.Errorf("quantity %q: want digits with an optional '.' and 1-3 decimals, like 2 or 0.125", s)
 	}
 	whole := strings.TrimLeft(m[1], "0")
 	frac := strings.TrimRight(m[2], "0")
+	if len(whole) > 4 {
+		return "", fmt.Errorf("quantity %q is over the maximum of 9999.999", s)
+	}
 	if whole == "" && frac == "" {
 		return "", fmt.Errorf("quantity %q must be greater than 0", s)
 	}
