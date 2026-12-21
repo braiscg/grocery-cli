@@ -1,6 +1,6 @@
 # Lector de cesta Eroski (local)
 
-Complemento de Chrome y Edge que lee la cesta de supermercado.eroski.es en la pestaña que tienes abierta. Solo lee la pestaña cuando pulsas el icono. No inicia sesión, no cambia la cesta, no hace peticiones y no guarda ni envía nada.
+Complemento de Chrome y Edge que lee la cesta de supermercado.eroski.es en la pestaña que tienes abierta. Solo lee la pestaña cuando pulsas el icono. No inicia sesión, no cambia la cesta, no hace peticiones y no envía nada. Solo guarda un archivo en tu equipo si pulsas **Guardar lectura**.
 
 ## Instalar (una vez)
 
@@ -11,6 +11,13 @@ Complemento de Chrome y Edge que lee la cesta de supermercado.eroski.es en la pe
 5. Opcional: fija el icono de la extensión en la barra.
 
 No borres ni muevas esa carpeta después: el navegador la sigue usando.
+
+## Actualizar a una versión nueva
+
+1. Cierra el panel de la extensión.
+2. Sustituye el contenido de la carpeta `eroski-cart` por el de la versión nueva, en la misma ruta.
+3. En `edge://extensions/` o `chrome://extensions/`, pulsa **Recargar** (la flecha circular) en la tarjeta **Lector de cesta Eroski (local)** y comprueba el número de versión.
+4. Si la tarjeta muestra un error, quita la extensión y vuelve a cargarla con **Cargar descomprimida** sobre la misma carpeta.
 
 ## Usar
 
@@ -28,6 +35,14 @@ Lo que puede responder:
 - **Verificación o bloqueo.** Eroski muestra un captcha. No se lee nada.
 - **Forma inesperada.** La página no coincide con lo que conoce la extensión, o una cantidad o un total son ambiguos. No se muestra nada a medias.
 
-La lectura solo vive en la ventana de la extensión. No hace falta compartirla con nadie.
+## Guardar la lectura
 
-Permisos: `activeTab` (acceso a la pestaña activa solo tras tu clic) y `scripting` (para leerla). Sin acceso permanente a ningún sitio y sin procesos en segundo plano.
+Con una cesta con líneas o vacía, leída completa, aparece **Guardar lectura**. Al pulsarlo, el navegador descarga `lectura-cesta-eroski.json` en tu carpeta de descargas. Con una vista parcial, sin sesión, con una forma inesperada, con un captcha o fuera de la cesta no aparece.
+
+El archivo solo lleva divisa, estado, total y, por línea, ID, cantidad (con punto decimal) e importe (con coma, como Eroski). No lleva nombres de producto, ni la dirección, ni cookies, ni tu nombre. Es el formato que lee `grocery --store eroski plan --cart <archivo>`: ver `docs/eroski/plan-desde-cesta.md`.
+
+La lectura es la del momento de abrir el panel (o de pulsar «Volver a leer»), con la hora a la vista. No se actualiza sola: si cambias la cesta o de pestaña, ya no es la cesta vigente. Vuelve a leer antes de aprobar cualquier cambio. Guardarla no es una aprobación ni prueba la sesión, el stock ni los precios.
+
+Sin pulsar **Guardar lectura**, la lectura solo vive en la ventana de la extensión.
+
+Permisos: `activeTab` (acceso a la pestaña activa solo tras tu clic) y `scripting` (para leerla). Sin acceso permanente a ningún sitio y sin procesos en segundo plano. Guardar la lectura no necesita permisos: es un enlace de descarga local que solo se activa con tu clic.

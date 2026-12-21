@@ -1,0 +1,17 @@
+{
+  "divisa": "EUR",
+  "estado": "cesta",
+  "total": "4,10",
+  "lineas": [
+    {
+      "id": "9000001",
+      "cantidad": "1",
+      "importe": "1,35"
+    },
+    {
+      "id": "900002",
+      "cantidad": "3",
+      "importe": "2,75"
+    }
+  ]
+}

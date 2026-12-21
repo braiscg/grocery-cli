@@ -140,7 +140,7 @@ func cmdPlanCompare(cf *common, path string) error {
 	if path == "" {
 		return fmt.Errorf("--compare-carts needs a file path ('-' for stdin)")
 	}
-	raw, err := readCompareSource(path)
+	raw, err := readLocalJSON("--compare-carts", path)
 	if err != nil {
 		return err
 	}
@@ -163,7 +163,9 @@ func cmdPlanCompare(cf *common, path string) error {
 	}
 }
 
-func readCompareSource(path string) ([]byte, error) {
+// readLocalJSON reads the file of a JSON option, or stdin for '-', up to
+// compareMaxBytes.
+func readLocalJSON(option, path string) ([]byte, error) {
 	r, closer, err := openSource(path)
 	if err != nil {
 		return nil, err
@@ -174,7 +176,7 @@ func readCompareSource(path string) ([]byte, error) {
 		return nil, err
 	}
 	if len(raw) > compareMaxBytes {
-		return nil, fmt.Errorf("--compare-carts file is over %d KiB", compareMaxBytes/1024)
+		return nil, fmt.Errorf("%s file is over %d KiB", option, compareMaxBytes/1024)
 	}
 	return raw, nil
 }

@@ -30,6 +30,17 @@ const planHelp = `  plan -f <file> | <id>...  read-only plan preview for one exp
                             card price, ceiling); see docs/eroski/comparar-cestas.md.
                             Reads only the file; exit 0 only on a match. Not an
                             approval or proof of session.
+  plan --cart <file> [--budget <EUR>] -f <file> | <id>...
+                            offline plan against one cart reading saved by the
+                            Eroski browser extension (--store eroski only). List
+                            quantities are targets: shows current, target and
+                            units to add (never a removal). IDs: 1-12 digits,
+                            zeros kept. --budget '50,00' is a ceiling for the
+                            whole cart total after the additions, not a cost.
+                            Cart amounts are never used as unit prices, so any
+                            addition leaves the forecast total pending (exit 1).
+                            Reads only local files; not an approval. See
+                            docs/eroski/plan-desde-cesta.md.
 `
 
 // planQtyRe is the quantity grammar: digits, then optionally '.' and 1 to 3
@@ -56,24 +67,28 @@ type planPreview struct {
 // cmdPlan previews '<id> [qty]' lines for one explicit store. It makes no store
 // request: no cart access, no name search, no product lookup.
 func cmdPlan(args []string) error {
-	fs, cf, file, compare := newPlanFlags()
+	fs, cf, pf := newPlanFlags()
 	parseFlags(fs, args)
-	fileSet, compareSet := false, false
-	fs.Visit(func(f *flag.Flag) {
-		fileSet = fileSet || f.Name == "f"
-		compareSet = compareSet || f.Name == "compare-carts"
-	})
-	if compareSet {
-		if fileSet || len(fs.Args()) > 0 {
-			return fmt.Errorf("--compare-carts takes no -f and no IDs: the proposal is inside the file")
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	fileSet := set["f"]
+	if set["compare-carts"] {
+		if fileSet || len(fs.Args()) > 0 || set["cart"] || set["budget"] {
+			return fmt.Errorf("--compare-carts takes no -f, IDs, --cart or --budget: the proposal is inside the file")
 		}
-		return cmdPlanCompare(cf, *compare)
+		return cmdPlanCompare(cf, *pf.compare)
+	}
+	if set["cart"] {
+		return cmdPlanCart(cf, *pf.cart, set["budget"], *pf.budget, fileSet, *pf.file, fs.Args())
+	}
+	if set["budget"] {
+		return fmt.Errorf("--budget needs --cart: without a cart reading there is no total to hold it against")
 	}
 
 	if cf.store == "" && os.Getenv("GROCERY_STORE") == "" {
 		return fmt.Errorf("plan needs an explicit store: --store <key> or GROCERY_STORE")
 	}
-	lines, err := collectPlanLines(fileSet, *file, fs.Args())
+	lines, err := collectPlanLines(fileSet, *pf.file, fs.Args())
 	if err != nil {
 		return err
 	}
@@ -92,15 +107,24 @@ func cmdPlan(args []string) error {
 	return fmt.Errorf("plan incomplete: %d of %d lines pending", len(lines), len(lines))
 }
 
-func newPlanFlags() (*flag.FlagSet, *common, *string, *string) {
+// planFlags are the plan options besides the common ones.
+type planFlags struct {
+	file, compare, cart, budget *string
+}
+
+func newPlanFlags() (*flag.FlagSet, *common, planFlags) {
 	fs, cf := newCommonFlags("plan")
-	file := fs.String("f", "", "file with one '<id> [qty]' per line ('-' for stdin)")
-	compare := fs.String("compare-carts", "", "JSON file with two local cart readings and a one-unit proposal ('-' for stdin)")
+	pf := planFlags{
+		file:    fs.String("f", "", "file with one '<id> [qty]' per line ('-' for stdin)"),
+		compare: fs.String("compare-carts", "", "JSON file with two local cart readings and a one-unit proposal ('-' for stdin)"),
+		cart:    fs.String("cart", "", "JSON cart reading saved by the Eroski browser extension (offline; --store eroski)"),
+		budget:  fs.String("budget", "", "with --cart: ceiling in EUR for the whole cart total after the additions, like '50,00'"),
+	}
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: grocery --store <key> plan [--json|--toon] -f <file> | <id>... | --compare-carts <file>\n\n"+planHelp+"\nflags:\n")
+		fmt.Fprint(fs.Output(), "usage: grocery --store <key> plan [--json|--toon] -f <file> | <id>... | --compare-carts <file> | --cart <file> [--budget <EUR>] -f <file> | <id>...\n\n"+planHelp+"\nflags:\n")
 		fs.PrintDefaults()
 	}
-	return fs, cf, file, compare
+	return fs, cf, pf
 }
 
 func printPlan(p planPreview) {
@@ -129,7 +153,7 @@ func collectPlanLines(fileSet bool, file string, positional []string) ([]planLin
 				return nil, fmt.Errorf("empty ID argument")
 			}
 			if f := strings.Fields(a); len(f) > 1 {
-				return nil, fmt.Errorf("argument %q: pass one ID per argument, or quantities with -f", a)
+				return nil, fmt.Errorf("an argument has spaces: pass one ID per argument, or quantities with -f")
 			}
 			raw = append(raw, strings.TrimSpace(a))
 		}
@@ -156,7 +180,7 @@ func collectPlanLines(fileSet bool, file string, positional []string) ([]planLin
 		}
 		f := strings.Fields(line)
 		if len(f) > 2 {
-			return nil, fmt.Errorf("line %d: want '<id> [qty]', got %q", i+1, line)
+			return nil, fmt.Errorf("line %d: want '<id> [qty]', got %d fields", i+1, len(f))
 		}
 		l := planLine{ID: f[0], Qty: "1", Status: "pending", Reason: pendingReason}
 		if len(f) == 2 {
@@ -167,7 +191,7 @@ func collectPlanLines(fileSet bool, file string, positional []string) ([]planLin
 			l.Qty = q
 		}
 		if seen[l.ID] {
-			return nil, fmt.Errorf("line %d: ID %s appears twice; give one line per product", i+1, l.ID)
+			return nil, fmt.Errorf("line %d: an ID appears twice; give one line per product", i+1)
 		}
 		seen[l.ID] = true
 		out = append(out, l)
@@ -184,15 +208,15 @@ func collectPlanLines(fileSet bool, file string, positional []string) ([]planLin
 func parsePlanQty(s string) (json.Number, error) {
 	m := planQtyRe.FindStringSubmatch(s)
 	if m == nil {
-		return "", fmt.Errorf("quantity %q: want digits with an optional '.' and 1-3 decimals, like 2 or 0.125", s)
+		return "", fmt.Errorf("quantity: want digits with an optional '.' and 1-3 decimals, like 2 or 0.125")
 	}
 	whole := strings.TrimLeft(m[1], "0")
 	frac := strings.TrimRight(m[2], "0")
 	if len(whole) > 4 {
-		return "", fmt.Errorf("quantity %q is over the maximum of 9999.999", s)
+		return "", fmt.Errorf("quantity is over the maximum of 9999.999")
 	}
 	if whole == "" && frac == "" {
-		return "", fmt.Errorf("quantity %q must be greater than 0", s)
+		return "", fmt.Errorf("quantity must be greater than 0")
 	}
 	if whole == "" {
 		whole = "0"

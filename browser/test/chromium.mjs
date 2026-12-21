@@ -7,6 +7,7 @@
 //   PLAYWRIGHT_CORE=/ruta/node_modules/playwright-core \
 //   CHROMIUM=/ruta/chrome node browser/test/chromium.mjs
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -220,7 +221,9 @@ try {
 const idDe = (ruta) =>
   [...createHash("sha256").update(ruta).digest("hex").slice(0, 32)].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join("");
 
-async function conExtension(ruta, fn) {
+const PAGINAS = { "/es/mycart/?basketType=ALI": dos, "/es/mycart/": fixture("cart_partial.html"), "/es/myorders/": dos };
+
+async function conExtension(ruta, fn, paginas = PAGINAS) {
   const perfil = mkdtempSync(join(tmpdir(), "eroski-cart-perfil-"));
   const context = await pw.chromium.launchPersistentContext(perfil, {
     executablePath: CHROMIUM,
@@ -230,7 +233,7 @@ async function conExtension(ruta, fn) {
   const errores = [];
   context.on("weberror", (e) => errores.push(String(e.error())));
   try {
-    const ajenas = await servir(context, { "/es/mycart/?basketType=ALI": dos, "/es/mycart/": fixture("cart_partial.html"), "/es/myorders/": dos });
+    const ajenas = await servir(context, paginas);
     await fn(context, idDe(ruta));
     assert.deepEqual(ajenas, [], "peticiones fuera de las fixtures");
     assert.deepEqual(errores, [], "errores de JavaScript");
@@ -318,7 +321,11 @@ await prueba("extensión (copia de prueba con permiso de host): el popup lee la 
       assert.match(r.texto, /1,35 €\s+precio por unidad/);
       assert.match(r.texto, /2,75 €\s+importe mostrado; no se sabe si es por unidad o por línea/);
       assert.match(r.texto, /Total que muestra Eroski: 4,10 €/);
-      assert.doesNotMatch(r.html, /<script|<a |href=/, "el popup copió marcado de la página");
+      assert.doesNotMatch(r.html, /<script/, "el popup copió marcado de la página");
+      // El único enlace es «Guardar lectura», con su dirección blob: propia.
+      const enlaces = [...r.html.matchAll(/<a\b[^>]*>/g)].map((m) => m[0]);
+      assert.equal(enlaces.length, 1, enlaces.join(" "));
+      assert.match(enlaces[0], /^<a class="boton" id="guardar" href="blob:chrome-extension:\/\/[a-p]{32}\/[0-9a-f-]{36}" download="lectura-cesta-eroski\.json">$/);
 
       const parcial = await leerCon("https://supermercado.eroski.es/es/mycart/");
       assert.match(parcial.texto, /Vista parcial: 2 líneas comprobadas\. La cesta podría tener más líneas/);
@@ -330,6 +337,167 @@ await prueba("extensión (copia de prueba con permiso de host): el popup lee la 
     });
   } finally {
     rmSync(copia, { recursive: true, force: true });
+  }
+});
+
+// --- 3. «Guardar lectura» y la CLI -------------------------------------------
+//
+// Con la misma copia de prueba (permiso de host en lugar del clic), se pulsa
+// «Guardar lectura», se recoge el archivo que descarga Chromium y se compara
+// byte a byte con las fixtures que usan las pruebas en Go. Después se le pasa
+// a la CLI real, compilada aquí, sin red.
+
+const raiz = realpathSync(join(aqui, "..", ".."));
+const fixtureGo = (f) => readFileSync(join(raiz, "cmd", "grocery", "testdata", f), "utf8");
+const sinSesion = cambia(vacia, 'class="login-check"', 'class="user-bar"');
+const marcadoAmbiguo = cambia(dos, 'data-current-quantity="3"', 'data-current-quantity="2"');
+
+async function conCopiaConHost(paginas, fn) {
+  const copia = realpathSync(mkdtempSync(join(tmpdir(), "eroski-cart-copia-")));
+  try {
+    cpSync(extension, copia, { recursive: true });
+    const m = JSON.parse(readFileSync(join(copia, "manifest.json"), "utf8"));
+    m.host_permissions = ["https://supermercado.eroski.es/*"];
+    writeFileSync(join(copia, "manifest.json"), JSON.stringify(m));
+    await conExtension(copia, fn, paginas);
+  } finally {
+    rmSync(copia, { recursive: true, force: true });
+  }
+}
+
+// Abre el popup sobre `url` y devuelve el popup ya pintado, con la pestaña
+// de la cesta todavía abierta.
+async function abrirPopup(context, id, url) {
+  const cesta = await context.newPage();
+  await cesta.goto(url);
+  const popup = await context.newPage();
+  await popup.goto(`chrome-extension://${id}/popup.html`);
+  await popup.evaluate(async (tabUrl) => {
+    const [t] = await chrome.tabs.query({ url: tabUrl });
+    await chrome.tabs.update(t.id, { active: true });
+  }, url);
+  await popup.locator("#releer").click();
+  await popup.waitForFunction(() => !document.querySelector("#salida").innerText.includes("Leyendo"));
+  return { cesta, popup };
+}
+
+async function guardar(popup) {
+  const [descarga] = await Promise.all([popup.waitForEvent("download"), popup.locator("#guardar").click()]);
+  assert.equal(descarga.suggestedFilename(), "lectura-cesta-eroski.json");
+  assert.match(descarga.url(), /^blob:chrome-extension:\/\//);
+  return readFileSync(await descarga.path(), "utf8");
+}
+
+const exportadas = {};
+
+await prueba("guardar lectura: cesta con líneas y cesta vacía, idénticas a las fixtures de la CLI", async () => {
+  for (const [nombre, html, fixtureCli] of [
+    ["dos-lineas", dos, "lectura-cesta-dos-lineas.json"],
+    ["vacia", vacia, "lectura-cesta-vacia.json"],
+  ]) {
+    await conCopiaConHost({ "/es/mycart/?basketType=ALI": html }, async (context, id) => {
+      const { cesta, popup } = await abrirPopup(context, id, CESTA);
+      const texto = await textoPopup(popup);
+      assert.match(texto, /Lectura capturada al abrir el panel \(o al pulsar «Volver a leer»\) a las [0-9]{2}:[0-9]{2}:[0-9]{2}\./);
+      assert.match(texto, /No se actualiza sola/);
+      assert.equal(await popup.locator("#guardar").getAttribute("download"), "lectura-cesta-eroski.json");
+      const archivo = await guardar(popup);
+      assert.equal(archivo, fixtureGo(fixtureCli), `${nombre}: el archivo no es la fixture`);
+      assert.doesNotMatch(archivo, /ficticio|https?:|eroski\.es|nombre/);
+      exportadas[nombre] = archivo;
+
+      // «Volver a leer» suelta la dirección anterior: ya no se puede bajar.
+      const anterior = await popup.locator("#guardar").getAttribute("href");
+      await popup.locator("#releer").click();
+      await popup.locator("#guardar").waitFor();
+      assert.notEqual(await popup.locator("#guardar").getAttribute("href"), anterior);
+      const viva = await popup.evaluate(async (u) => {
+        try {
+          await (await fetch(u)).text();
+          return true;
+        } catch (_) {
+          return false;
+        }
+      }, anterior);
+      assert.equal(viva, false, "la lectura anterior sigue disponible");
+      await cesta.close();
+      await popup.close();
+    });
+  }
+});
+
+await prueba("guardar lectura: no existe para parcial, sin sesión, marcado, bloqueo ni otra página", async () => {
+  await conCopiaConHost(
+    {
+      "/es/mycart/?basketType=ALI": fixture("cart_partial.html"),
+      "/es/mycart/": sinSesion,
+      "/es/myorders/": dos,
+    },
+    async (context, id) => {
+      for (const url of [CESTA, "https://supermercado.eroski.es/es/mycart/", "https://supermercado.eroski.es/es/myorders/"]) {
+        const { cesta, popup } = await abrirPopup(context, id, url);
+        assert.equal(await popup.locator("#guardar").count(), 0, url);
+        assert.equal(await popup.locator("a").count(), 0, url);
+        await cesta.close();
+        await popup.close();
+      }
+    },
+  );
+  await conCopiaConHost({ "/es/mycart/?basketType=ALI": marcadoAmbiguo, "/es/mycart/": fixture("captcha.html") }, async (context, id) => {
+    for (const url of [CESTA, "https://supermercado.eroski.es/es/mycart/"]) {
+      const { cesta, popup } = await abrirPopup(context, id, url);
+      assert.equal(await popup.locator("#guardar").count(), 0, url);
+      await cesta.close();
+      await popup.close();
+    }
+  });
+});
+
+// La CLI se compila en un directorio temporal y lee el archivo descargado.
+// No construye el adaptador de la tienda: no hace falta red ni sesión.
+await prueba("guardar lectura → grocery plan --cart: la CLI acepta lo exportado", async () => {
+  assert.ok(exportadas["dos-lineas"] && exportadas.vacia, "faltan las lecturas exportadas");
+  const tmp = mkdtempSync(join(tmpdir(), "eroski-cart-cli-"));
+  try {
+    const bin = join(tmp, "grocery");
+    const build = spawnSync("go", ["build", "-o", bin, "./cmd/grocery"], { cwd: raiz, encoding: "utf8" });
+    assert.equal(build.status, 0, build.stderr);
+    const lista = join(tmp, "lista.txt");
+    writeFileSync(lista, "9000001 3\n900002 2\n0900777 0.5\n");
+    const env = { ...process.env, GROCERY_STORE: "", HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9" };
+    const plan = (archivo, ...extra) => {
+      const f = join(tmp, "lectura.json");
+      writeFileSync(f, archivo);
+      const r = spawnSync(bin, ["--store", "eroski", "plan", "--cart", f, "--json", ...extra], { encoding: "utf8", env });
+      return { status: r.status, out: r.stdout ? JSON.parse(r.stdout) : null, err: r.stderr };
+    };
+
+    const llena = plan(exportadas["dos-lineas"], "--budget", "20,00", "-f", lista);
+    assert.equal(llena.status, 1, llena.err);
+    assert.equal(llena.out.observedCartTotal, "4.10");
+    assert.deepEqual(
+      llena.out.lines.map((l) => [l.id, l.current, l.target, l.toAdd, l.status]),
+      [
+        ["9000001", 1, 3, 2, "add"],
+        ["900002", 3, 2, 0, "above_target"],
+        ["0900777", 0, 0.5, 0.5, "add"],
+      ],
+    );
+    assert.equal(llena.out.forecastTotal, null);
+    assert.equal(llena.out.budget.status, "pending");
+    assert.equal(llena.out.budget.headroomForAdditions, "15.90");
+
+    const nada = plan(exportadas.vacia, "900002");
+    assert.equal(nada.status, 1, nada.err);
+    assert.equal(nada.out.observedCartTotal, "0.00");
+    assert.deepEqual(nada.out.lines.map((l) => [l.id, l.current, l.toAdd]), [["900002", 0, 1]]);
+
+    const cumplida = plan(exportadas["dos-lineas"], "9000001", "--budget", "4,10");
+    assert.equal(cumplida.status, 0, cumplida.err);
+    assert.equal(cumplida.out.forecastTotal, "4.10");
+    assert.equal(cumplida.out.budget.status, "within");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
 });
 
