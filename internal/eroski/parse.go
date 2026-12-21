@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 
+	xhtml "golang.org/x/net/html"
+
 	"github.com/jgalea/grocery-cli/internal/store"
 )
 
@@ -21,8 +23,6 @@ var (
 	tileRe = regexp.MustCompile(`<div\s+class=["'][^"']*\bproduct-item-lineal\b[^"']*\bitem-type-\d+\b[^"']*["']`)
 	// anchorRe matches an <a> opening tag whose quoted attributes may hold '>'.
 	anchorRe   = regexp.MustCompile(`<a\s(?:[^>"']|"[^"]*"|'[^']*')*>`)
-	divRe      = regexp.MustCompile(`<div\s(?:[^>"']|"[^"]*"|'[^']*')*>`)
-	idRe       = regexp.MustCompile(`\sid=(?:"([^"]*)"|'([^']*)')`)
 	classRe    = regexp.MustCompile(`\sclass=(?:"([^"]*)"|'([^']*)')`)
 	metricsRe  = regexp.MustCompile(`\sdata-metrics=(?:"([^"]*)"|'([^']*)')`)
 	hrefRe     = regexp.MustCompile(`\shref=(?:"([^"]*)"|'([^']*)')`)
@@ -167,164 +167,119 @@ func parseTile(tile string) (store.Hit, error) {
 }
 
 // hasAddForm reports whether the tile offers the "Añadir" control for this
-// product. The add-product-btn block with id item-list-<id> must open directly
-// onto its form, and that form must hold exactly one element whose class list
-// has the token toAddProduct: an <a> that is not disabled. Anything else is
-// unknown stock, so not available.
+// product. The tile is read with the HTML tokenizer, so comments and the text
+// of script or style elements never count, attribute names, quoting and
+// character references read as a browser reads them, a repeated attribute
+// keeps its first value, and class lists split on ASCII whitespace only. The
+// tile must hold exactly one add-product-btn block with id item-list-<id>, its
+// next token must open the form, and up to the form's end tag there must be
+// exactly one element whose class list has toAddProduct: an <a> that is not
+// disabled. Anything else is unknown stock, so not available.
 func hasAddForm(tile, id string) bool {
-	for _, loc := range divRe.FindAllStringIndex(tile, -1) {
-		tag := tile[loc[0]:loc[1]]
-		if attr(idRe, tag) != "item-list-"+id || !hasClass(attr(classRe, tag), addBlock) {
-			continue
+	z := xhtml.NewTokenizer(strings.NewReader(tile))
+	blocks, available := 0, false
+	for {
+		switch z.Next() {
+		case xhtml.ErrorToken:
+			return blocks == 1 && available
+		case xhtml.StartTagToken:
+			name, _ := z.TagName()
+			if string(name) != "div" {
+				continue
+			}
+			a := readAttrs(z)
+			if a["id"] != "item-list-"+id || !a.hasClass(addBlock) {
+				continue
+			}
+			blocks++
+			available = formHasOneEnabledControl(z)
 		}
-		return formHasOneEnabledControl(tile[loc[1]:])
 	}
-	return false
 }
 
-// formHasOneEnabledControl reads the markup right after the add block. The
-// first tag must open the form; controls are counted up to its end tag.
-func formHasOneEnabledControl(markup string) bool {
-	first, ok := readStartTag(markup)
-	if !ok || first.name != "form" {
+// formHasOneEnabledControl reads from the token after the add block: it must
+// open the form, and controls are counted up to the form's end tag.
+func formHasOneEnabledControl(z *xhtml.Tokenizer) bool {
+	if z.Next() != xhtml.StartTagToken {
+		return false
+	}
+	if name, _ := z.TagName(); string(name) != "form" {
 		return false
 	}
 	controls, enabled := 0, false
-	for i := first.end; i < len(markup); {
-		lt := strings.IndexByte(markup[i:], '<')
-		if lt < 0 {
+	for {
+		switch z.Next() {
+		case xhtml.ErrorToken:
 			return false // the form never closed
-		}
-		i += lt
-		rest := markup[i:]
-		switch {
-		case strings.HasPrefix(rest, "<!--"):
-			end := strings.Index(rest, "-->")
-			if end < 0 {
-				return false
-			}
-			i += end + 3
-		case strings.HasPrefix(rest, "</"):
-			end := strings.IndexByte(rest, '>')
-			if end < 0 {
-				return false
-			}
-			if name, _, _ := strings.Cut(strings.TrimSpace(rest[2:end]), " "); strings.EqualFold(name, "form") {
+		case xhtml.EndTagToken:
+			if name, _ := z.TagName(); string(name) == "form" {
 				return controls == 1 && enabled
 			}
-			i += end + 1
-		default:
-			t, ok := readStartTag(rest)
-			if !ok {
-				i++
+		case xhtml.StartTagToken, xhtml.SelfClosingTagToken:
+			raw := strings.ToLower(string(z.Raw()))
+			name, _ := z.TagName()
+			a := readAttrs(z)
+			if !a.hasClass(addControl) {
 				continue
 			}
-			if c := t.control(); c.isAdd {
-				controls++
-				enabled = t.name == "a" && !c.disabled
-			}
-			i += t.end
+			controls++
+			enabled = string(name) == "a" && !a.disabled() && !repeats(raw, "class", "aria-disabled")
+		}
+	}
+}
+
+// repeats reports whether any of names occurs more than once in the raw tag.
+// The tokenizer keeps only the first of a repeated attribute, as a browser
+// does, but a later class or aria-disabled on the control may be how the shop
+// marks it disabled, so a repeat is ambiguous. A name that also shows up
+// inside a value only makes the reading more conservative.
+func repeats(raw string, names ...string) bool {
+	for _, n := range names {
+		if strings.Count(raw, n) > 1 {
+			return true
 		}
 	}
 	return false
 }
 
-// startTag is one start tag read with the HTML tokenizer's rules: lower-case
-// names, values double-quoted, single-quoted or unquoted, spaces around '=',
-// character references decoded, and duplicate attributes all kept.
-type startTag struct {
-	name  string
-	attrs [][2]string
-	end   int // offset just past '>'
-}
+// attrs maps each attribute name of one start tag, lower-cased, to its first
+// value with character references decoded.
+type attrs map[string]string
 
-const htmlSpace = "\t\n\f\r "
-
-// readStartTag reads the start tag at the beginning of s.
-func readStartTag(s string) (startTag, bool) {
-	if len(s) < 2 || s[0] != '<' || !isASCIILetter(s[1]) {
-		return startTag{}, false
-	}
-	i := 1
-	for i < len(s) && !strings.ContainsRune(htmlSpace+"/>", rune(s[i])) {
-		i++
-	}
-	t := startTag{name: strings.ToLower(s[1:i])}
-	skip := func() {
-		for i < len(s) && strings.IndexByte(htmlSpace, s[i]) >= 0 {
-			i++
-		}
-	}
+func readAttrs(z *xhtml.Tokenizer) attrs {
+	a := attrs{}
 	for {
-		skip()
-		if i >= len(s) {
-			return startTag{}, false
+		key, val, more := z.TagAttr()
+		if key != nil {
+			a[string(key)] = string(val)
 		}
-		switch s[i] {
-		case '>':
-			t.end = i + 1
-			return t, true
-		case '/':
-			i++
-			continue
+		if !more {
+			return a
 		}
-		start := i
-		i++ // a leading '=' belongs to the name
-		for i < len(s) && !strings.ContainsRune(htmlSpace+"/>=", rune(s[i])) {
-			i++
-		}
-		name := strings.ToLower(s[start:i])
-		skip()
-		value := ""
-		if i < len(s) && s[i] == '=' {
-			i++
-			skip()
-			if i >= len(s) {
-				return startTag{}, false
-			}
-			switch q := s[i]; q {
-			case '"', '\'':
-				end := strings.IndexByte(s[i+1:], q)
-				if end < 0 {
-					return startTag{}, false
-				}
-				value = s[i+1 : i+1+end]
-				i += end + 2
-			case '>':
-			default:
-				start := i
-				for i < len(s) && !strings.ContainsRune(htmlSpace+">", rune(s[i])) {
-					i++
-				}
-				value = s[start:i]
-			}
-		}
-		t.attrs = append(t.attrs, [2]string{name, html.UnescapeString(value)})
 	}
 }
 
-func isASCIILetter(b byte) bool { return 'a' <= b|0x20 && b|0x20 <= 'z' }
-
-type control struct{ isAdd, disabled bool }
-
-// control reads the tag as an add control. Duplicates count conservatively:
-// any class value naming toAddProduct makes it a candidate, and any
-// occurrence that disables it wins.
-func (t startTag) control() control {
-	var c control
-	for _, a := range t.attrs {
-		switch a[0] {
-		case "class":
-			c.isAdd = c.isAdd || hasClass(a[1], addControl)
-			c.disabled = c.disabled || hasClass(a[1], "disabled")
-		case "disabled":
-			c.disabled = true
-		case "aria-disabled":
-			c.disabled = c.disabled || strings.EqualFold(strings.TrimSpace(a[1]), "true")
+// hasClass reports whether the class list has the token want.
+func (a attrs) hasClass(want string) bool {
+	for _, c := range strings.FieldsFunc(a["class"], isASCIISpace) {
+		if c == want {
+			return true
 		}
 	}
-	return c
+	return false
 }
+
+// disabled reports a disabled attribute, aria-disabled="true" or a disabled
+// class token.
+func (a attrs) disabled() bool {
+	_, off := a["disabled"]
+	return off || a.hasClass("disabled") ||
+		strings.EqualFold(strings.Trim(a["aria-disabled"], "\t\n\f\r "), "true")
+}
+
+// isASCIISpace matches the whitespace HTML uses to split class lists; a
+// no-break space is part of a class name.
+func isASCIISpace(r rune) bool { return strings.ContainsRune("\t\n\f\r ", r) }
 
 func titleLinks(doc string) []string {
 	var tags []string

@@ -212,6 +212,7 @@ func TestSearchStockOnlyFromTheTilesOwnForm(t *testing.T) {
 		{"add block gone", strings.Replace(page0, `id="item-list-318410"`, `id="item-list"`, 1)},
 		{"lookalike class", strings.Replace(page0, `class="update toAddProduct"`, `class="update toAddProductDisabled"`, 1)},
 		{"control outside the form", strings.Replace(page0, `<a style="display: inline-block;" rel="nofollow" class="update toAddProduct">Añadir</a></form>`, `</form><a class="update toAddProduct">Añadir</a>`, 1)},
+		{"two add blocks", strings.Replace(page0, `<div class="add-product-btn added-to-cart touchpin-product-cart" id="item-list-318410">`, `<div class="add-product-btn added-to-cart touchpin-product-cart" id="item-list-318410"><form><a class="toAddProduct">Añadir</a></form></div><div class="add-product-btn added-to-cart touchpin-product-cart" id="item-list-318410">`, 1)},
 		{"two controls", strings.Replace(page0, `class="update toAddProduct">Añadir</a>`, `class="update toAddProduct">Añadir</a><a class="toAddProduct">Añadir</a>`, 1)},
 		{"control on a span", strings.Replace(page0, `<a style="display: inline-block;" rel="nofollow" class="update toAddProduct">Añadir</a>`, `<span class="update toAddProduct">Añadir</span>`, 1)},
 		{"block without its own form", strings.Replace(page0, `id="item-list-318410"><form`, `id="item-list-318410"></div><div><form`, 1)},
@@ -231,10 +232,17 @@ func TestSearchStockOnlyFromTheTilesOwnForm(t *testing.T) {
 		{"DISABLED upper case", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" DISABLED>Añadir`, 1)},
 		{"disabled with spaces and empty value", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" disabled = "">Añadir`, 1)},
 		{"duplicated class with disabled", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" class="disabled">Añadir`, 1)},
+		{"only link inside a JSON script", strings.Replace(page0, `<a style="display: inline-block;" rel="nofollow" class="update toAddProduct">Añadir</a>`, `<script type="application/json">{"html":"<a class='update toAddProduct'>Añadir</a>"}</script>`, 1)},
+		{"whole add block commented out", strings.Replace(strings.Replace(page0, `<div class="add-product-btn added-to-cart touchpin-product-cart" id="item-list-318410">`, `<!--<div class="add-product-btn added-to-cart touchpin-product-cart" id="item-list-318410">`, 1), `class="update toAddProduct">Añadir</a></form></div>`, `class="update toAddProduct">Añadir</a></form></div>-->`, 1)},
+		{"toAddProduct only in a duplicated class", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update" class="update toAddProduct">Añadir`, 1)},
+		{"class names joined by a no-break space reference", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update&nbsp;toAddProduct">Añadir`, 1)},
 		{"id on another element", strings.Replace(page0, `class="add-product-btn added-to-cart touchpin-product-cart" id="item-list-318410"`, `class="added-to-cart" id="item-list-318410"`, 1)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.body == page0 {
+				t.Fatal("the variant did not change the fixture")
+			}
 			f := newFake(t, route{body: tc.body})
 			hits, err := f.client().Search("vinagre", 0, false)
 			if err != nil {
