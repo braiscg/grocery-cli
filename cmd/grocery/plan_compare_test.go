@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -191,6 +192,63 @@ func TestCompareCartsChangedQuantitiesAndLines(t *testing.T) {
 	}
 }
 
+// IDs follow the extension's grammar, 1 to 12 ASCII digits. Anything that
+// only looks like one is insufficient, in a line or in the proposal, so it
+// can never pair up with the proposal into a false match.
+func TestCompareCartsRejectsNonEroskiIDs(t *testing.T) {
+	bad := map[string]string{
+		"nbsp inside":       "900\u00a0777",
+		"nbsp after":        "900777\u00a0",
+		"nbsp before":       "\u00a0900777",
+		"ideographic space": "900777\u3000",
+		"narrow nbsp":       "900777\u202f",
+		"zero width space":  "900777\u200b",
+		"bom":               "\ufeff900777",
+		"tab":               "900777\t",
+		"newline":           "900777\n",
+		"bell":              "900777\u0007",
+		"del":               "900777\u007f",
+		"replacement":       "900777\ufffd",
+		"fullwidth digits":  "\uff19\uff10\uff10\uff17\uff17\uff17",
+		"arabic digits":     "\u0669\u0660\u0660",
+		"letters":           "A-7",
+		"thirteen digits":   "9007770000001",
+		"sign":              "+900777",
+		"decimal":           "900777.0",
+		"space":             " 900777",
+		"empty":             "",
+	}
+	for name, id := range bad {
+		line := strings.Replace(cmpAfterMatch, `"id":"900777"`, `"id":"`+id+`"`, 1)
+		prop := strings.Replace(cmpProposal, `"id":"900777"`, `"id":"`+id+`"`, 1)
+		for where, body := range map[string]string{
+			"line":     cmpDoc(cmpBefore, line, cmpProposal),
+			"proposal": cmpDoc(cmpBefore, cmpAfterMatch, prop),
+			"both":     cmpDoc(cmpBefore, line, prop),
+		} {
+			if c := runCompare(t, body); c.Result != resultInsufficient {
+				t.Errorf("%s in %s: result %s, want insufficient", name, where, c.Result)
+			}
+		}
+	}
+	// Invalid UTF-8 inside the ID, as raw bytes.
+	for _, raw := range []string{"900777\xff", "\xc3900777", "900\xed\xa0\x80777"} {
+		id, _ := strconvUnquote(raw)
+		body := cmpDoc(cmpBefore, strings.Replace(cmpAfterMatch, `"900777"`, `"`+id+`"`, 1), strings.Replace(cmpProposal, `"900777"`, `"`+id+`"`, 1))
+		if c := runCompare(t, body); c.Result != resultInsufficient {
+			t.Errorf("invalid UTF-8 %q: result %s, want insufficient", raw, c.Result)
+		}
+	}
+	// Twelve digits with leading zeros is a valid ID, kept as written.
+	id := "000000900777"
+	body := cmpDoc(cmpBefore, strings.Replace(cmpAfterMatch, `"900777"`, `"`+id+`"`, 1), strings.Replace(cmpProposal, `"900777"`, `"`+id+`"`, 1))
+	if c := runCompare(t, body); c.Result != resultMatch || c.Proposal.ID != id || deref(c.NewLine.Shown) != "3.15" {
+		t.Fatalf("twelve digits with zeros: %+v", c)
+	}
+}
+
+func strconvUnquote(s string) (string, error) { return strconv.Unquote(`"` + s + `"`) }
+
 // Readings that are not complete or not legible are insufficient: never a
 // zero, never a valid cart, never a match.
 func TestCompareCartsInsufficientInput(t *testing.T) {
@@ -245,6 +303,11 @@ func TestCompareCartsInsufficientInput(t *testing.T) {
 		"empty file":           ``,
 		"array":                `[]`,
 		"trailing data":        cmpDoc(cmpBefore, cmpAfterMatch, cmpProposal) + `{}`,
+		"trailing ]":           cmpDoc(cmpBefore, cmpAfterMatch, cmpProposal) + `]`,
+		"trailing }":           cmpDoc(cmpBefore, cmpAfterMatch, cmpProposal) + "\n}",
+		"trailing ]}":          cmpDoc(cmpBefore, cmpAfterMatch, cmpProposal) + ` ]}`,
+		"trailing word":        cmpDoc(cmpBefore, cmpAfterMatch, cmpProposal) + ` x`,
+		"trailing number":      cmpDoc(cmpBefore, cmpAfterMatch, cmpProposal) + ` 1`,
 	}
 	for name, body := range cases {
 		c := runCompare(t, body)

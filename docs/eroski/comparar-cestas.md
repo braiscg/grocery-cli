@@ -6,12 +6,12 @@
 
 ## Archivo
 
-Un objeto JSON con tres claves: `antes`, `despues` y `propuesta`. Las claves distinguen mayúsculas y no pueden repetirse. No hay campo de nombre de producto.
+Un objeto JSON con tres claves: `antes`, `despues` y `propuesta`. Las claves distinguen mayúsculas y no pueden repetirse. Después del objeto solo puede haber espacios en blanco. No hay campo de nombre de producto.
 
 - Cada lectura lleva `divisa` (`"EUR"`), `estado` (`"cesta"` o `"vacia"`, como el complemento de #20), `total` y `lineas`. Cada línea lleva `id`, `cantidad` e `importe`.
-- Los importes van como texto, tal como los muestra la cesta: coma y dos decimales, con puntos de millar opcionales (`"3,15"`, `"1.234,50"`). El importe de una línea se compara tal cual, sin suponer si es por unidad o por línea.
+- Los importes van como texto, tal como los muestra la cesta: coma y dos decimales (`"3,15"`). Con más de tres cifras en la parte entera, los puntos de millar son obligatorios: `"1.234,50"` vale; `"1234,50"` y `"1.23,45"` no. Máximo nueve cifras enteras. El importe de una línea se compara tal cual, sin suponer si es por unidad o por línea.
 - `cantidad` sigue la gramática de `plan -f`: punto decimal y hasta tres decimales (`"2"`, `"0.125"`). `"001.000"` y `"1"` son la misma cantidad.
-- Los ID se comparan como texto exacto: `"0900777"` y `"900777"` son productos distintos.
+- Los ID siguen la gramática del complemento de #20: de 1 a 12 cifras ASCII. Se rechazan espacios (también los Unicode), caracteres de control, otras cifras Unicode y UTF-8 inválido. Se comparan como texto exacto, conservando los ceros: `"0900777"` y `"900777"` son productos distintos. La gramática de `plan -f` no cambia.
 - `propuesta` lleva `id`, `cantidad` (solo `"1"`), `precioFicha` y `techo`. El artículo no puede estar en `antes`.
 
 Ejemplo enteramente ficticio:

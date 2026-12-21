@@ -22,7 +22,6 @@ const compareNote = "offline comparison of two local readings typed by hand; " +
 const (
 	compareMaxBytes = 64 * 1024
 	compareMaxLines = 200
-	compareMaxID    = 64
 )
 
 // eurAmountRe is the amount the Eroski cart shows: euros with '.' thousands
@@ -298,7 +297,10 @@ func decodeStrict(raw []byte, v any) string {
 			return "file is not a comparison object"
 		}
 	}
-	if dec.More() {
+	// More() misses a lone ']' or '}' after the object; a second Decode
+	// must find nothing at all.
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
 		return "file has data after the comparison object"
 	}
 	return ""
@@ -329,9 +331,12 @@ func parseEUR(s string) (int64, bool) {
 	return whole*100 + frac, true
 }
 
-func validID(s string) bool {
-	return s != "" && len(s) <= compareMaxID && !strings.ContainsAny(s, " \t\r\n#") && strings.TrimSpace(s) == s
-}
+// eroskiIDRe is the product ID grammar of the browser extension: 1 to 12
+// ASCII digits, leading zeros kept. It leaves no room for Unicode spaces,
+// control characters or invalid UTF-8.
+var eroskiIDRe = regexp.MustCompile(`^[0-9]{1,12}$`)
+
+func validID(s string) bool { return eroskiIDRe.MatchString(s) }
 
 func validateProposal(in *proposalIn) (*proposal, []string) {
 	if in == nil {
@@ -343,7 +348,7 @@ func validateProposal(in *proposalIn) (*proposal, []string) {
 	case in.ID == nil:
 		probs = append(probs, "propuesta.id: missing")
 	case !validID(*in.ID):
-		probs = append(probs, "propuesta.id: want one token without spaces or '#', up to 64 characters")
+		probs = append(probs, "propuesta.id: want an Eroski ID: 1 to 12 digits")
 	default:
 		p.id = *in.ID
 	}
@@ -434,7 +439,7 @@ func validateReading(name string, in *cartReading) (*reading, []string) {
 		at := fmt.Sprintf("%s.lineas[%d]", name, i+1)
 		ok := true
 		if l.ID == nil || !validID(*l.ID) {
-			probs = append(probs, at+".id: missing or not one token without spaces or '#'")
+			probs = append(probs, at+".id: missing or not an Eroski ID (1 to 12 digits)")
 			ok = false
 		}
 		var qty string
