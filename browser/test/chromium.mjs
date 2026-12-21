@@ -169,6 +169,13 @@ const LEIDA = { estado: "ficha", id: "9000001", nombre: "Garbanzo cocido fictici
 const conAnterior = cambia(ficha, AHORA, ANTES + AHORA);
 const relacionado = (precio) =>
   `<div class="related"><div class="product-description"><p>Otro producto ficticio</p>${precio}</div></div></body>`;
+// El bloque de precio de la fixture, tal cual.
+const BLOQUE = ficha.slice(ficha.indexOf('<div class="special-offer-price">'), ficha.indexOf('<p class="price-product-unit">'));
+assert.ok(BLOQUE.trimEnd().endsWith("</div>"));
+// Mueve el bloque de precio a una descripción hermana, con o sin otro título.
+const hermana = (titulo) =>
+  cambia(cambia(ficha, BLOQUE, ""), "</div>\n  </div>\n</div>\n</body>", `</div>\n    <div class="product-description">${titulo}${BLOQUE}</div>\n  </div>\n</div>\n</body>`);
+const RECORTE = "<style>.x-recorte{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}</style></head>";
 
 const casosFicha = [
   ["precio exacto", FICHA, () => ficha, LEIDA],
@@ -191,6 +198,9 @@ const casosFicha = [
   ["sin título", FICHA, () => cambia(ficha, '<h1 class="description-title">', '<h1 class="otro">'), { estado: "marcado" }],
   ["dos títulos", FICHA, () => cambia(ficha, "</h1>", '</h1><h1 class="description-title">Otro</h1>'), { estado: "marcado" }],
   ["dirección con parámetros", FICHA + "?x=1", () => ficha, { estado: "fuera" }],
+  ["dirección con «?» vacío", FICHA + "?", () => ficha, { estado: "fuera" }],
+  ["dirección con «#» vacío", FICHA + "#", () => ficha, { estado: "fuera" }],
+  ["dirección con puerto 443", "https://supermercado.eroski.es:443" + RUTA_FICHA, () => ficha, LEIDA],
   ["ruta de checkout", "https://supermercado.eroski.es/es/checkout/", () => ficha, { estado: "fuera" }],
   ["ficha bajo checkout", "https://supermercado.eroski.es/es/checkout/productdetail/9000001-garbanzo-cocido-ficticio-400-g/", () => ficha, { estado: "fuera" }],
   ["la cesta no es una ficha", CESTA, () => ficha, { estado: "fuera" }],
@@ -213,6 +223,12 @@ const casosFicha = [
   ["precio microdata de otro producto", FICHA, () => cambia(ficha, "</body>", relacionado('<span itemprop="price">0,99</span>')), { estado: "marcado" }],
   ["precio de referencia marcado como precio", FICHA, () => cambia(ficha, '<p class="price-product-unit">3,38 €/kg</p>', '<p class="price-product-unit"><span itemprop="price">3,38</span> €/kg</p>'), { estado: "marcado" }],
   ["bloque de precio fuera de la descripción", FICHA, () => cambia(cambia(ficha, '<div class="product-description">', '<div class="product-info">'), "</h1>", '</h1><div class="product-description"></div>'), { estado: "marcado" }],
+  // Vínculo título-precio (revisión de c2f6f028).
+  ["precio de una descripción hermana sin título", FICHA, () => hermana(""), { estado: "marcado" }],
+  ["precio de una descripción hermana con su texto", FICHA, () => hermana('<div class="description-text"><p>Otro producto ficticio</p></div>'), { estado: "marcado" }],
+  ["bloque de precio anidado, no hijo directo", FICHA, () => cambia(ficha, BLOQUE, `<div class="product-price">${BLOQUE}</div>`), { estado: "marcado" }],
+  ["título fuera de description-text", FICHA, () => cambia(ficha, '<div class="description-text">', '<div class="description-other">'), { estado: "marcado" }],
+  ["descripción fuera de product-item-sheet", FICHA, () => cambia(ficha, '<div class="product-item-sheet">', '<div class="product-other">'), { estado: "marcado" }],
   // Cantidades, peso y divisa.
   ["precio por kilo en el precio actual", FICHA, () => enAhora("€</span></span>", "€</span>/kg</span>"), { estado: "marcado" }],
   ["precio por kilo dentro del símbolo", FICHA, () => enAhora(">€<", ">€/kg<"), { estado: "marcado" }],
@@ -231,12 +247,32 @@ const casosFicha = [
   ["precio con un decimal", FICHA, () => cambia(ficha, ">1,35<", ">1,3<"), { estado: "marcado" }],
   ["precio cero", FICHA, () => cambia(ficha, ">1,35<", ">0,00<"), { estado: "marcado" }],
   ["precio con marcado dentro", FICHA, () => cambia(ficha, ">1,35<", "><b>1,35</b><"), { estado: "marcado" }],
+  // Términos de itemprop (revisión de c2f6f028).
+  ["otro precio con itemprop «price lowPrice»", FICHA, () => cambia(ficha, "</body>", relacionado('<span itemprop="price lowPrice">0,99</span>')), { estado: "marcado" }],
+  ["otro precio con itemprop «lowPrice»", FICHA, () => cambia(ficha, "</body>", relacionado('<span itemprop="lowPrice">0,99</span>')), { estado: "marcado" }],
+  ["otro precio con espacios en itemprop", FICHA, () => cambia(ficha, "</body>", relacionado('<span itemprop="  price ">0,99</span>')), { estado: "marcado" }],
+  ["precio de referencia con varios términos", FICHA, () => cambia(ficha, '<p class="price-product-unit">3,38 €/kg</p>', '<p class="price-product-unit"><span itemprop="unitPrice price">3,38</span> €/kg</p>'), { estado: "marcado" }],
+  ["cifra con dos términos", FICHA, () => enAhora('itemprop="price"', 'itemprop="price lowPrice"'), { estado: "marcado" }],
+  ["divisa con dos términos", FICHA, () => cambia(ficha, 'itemprop="priceCurrency"', 'itemprop="priceCurrency currency"'), { estado: "marcado" }],
+  ["segunda divisa con varios términos", FICHA, () => cambia(ficha, "</body>", relacionado('<meta itemprop="x priceCurrency" content="EUR">')), { estado: "marcado" }],
+  ["importe anterior con dos términos", FICHA, () => cambia(ficha, AHORA, ANTES.replace('itemprop="price"', 'itemprop="price highPrice"') + AHORA), { estado: "marcado" }],
   ["precio sin itemprop", FICHA, () => cambia(ficha, '<span class="offer-now" itemprop="price">', '<span class="offer-now">'), { estado: "marcado" }],
   // Ocultación.
   ["precio actual con hidden", FICHA, () => cambia(ficha, '<span class="price-now">', '<span hidden class="price-now">'), { estado: "marcado" }],
   ["bloque de precio con display none", FICHA, () => cambia(ficha, '<div class="special-offer-price">', '<div class="special-offer-price" style="display:none">'), { estado: "marcado" }],
   ["precio con aria-hidden", FICHA, () => cambia(ficha, '<div class="price-offer">', '<div class="price-offer" aria-hidden="true">'), { estado: "marcado" }],
   ["precio oculto solo por CSS", FICHA, () => cambia(ficha, "</head>", "<style>.offer-now{visibility:hidden}</style></head>"), { estado: "marcado" }],
+  // Recortes de accesibilidad (revisión de c2f6f028): solo la etiqueta «ahora»
+  // puede estar oculta.
+  ["cifra con clase visually-hidden", FICHA, () => enAhora('<span class="offer-now"', '<span class="offer-now visually-hidden"'), { estado: "marcado" }],
+  ["euro con clase visually-hidden", FICHA, () => enAhora('<span class="euro">', '<span class="euro visually-hidden">'), { estado: "marcado" }],
+  ["price-now con clase visually-hidden", FICHA, () => enAhora('<span class="price-now">', '<span class="price-now visually-hidden">'), { estado: "marcado" }],
+  ["bloque de precio dentro de visually-hidden", FICHA, () => cambia(ficha, '<div class="price-offer">', '<div class="price-offer visually-hidden">'), { estado: "marcado" }],
+  ["cifra recortada por CSS con otra clase", FICHA, () => cambia(enAhora('<span class="offer-now"', '<span class="offer-now x-recorte"'), "</head>", RECORTE), { estado: "marcado" }],
+  ["bloque recortado por CSS con otra clase", FICHA, () => cambia(cambia(ficha, '<div class="price-offer">', '<div class="price-offer x-recorte">'), "</head>", RECORTE), { estado: "marcado" }],
+  ["bloque con clip-path", FICHA, () => cambia(ficha, '<div class="price-offer">', '<div class="price-offer" style="clip-path: inset(50%)">'), { estado: "marcado" }],
+  ["precio con opacidad 0", FICHA, () => cambia(ficha, '<div class="price-offer">', '<div class="price-offer" style="opacity:0">'), { estado: "marcado" }],
+  ["cifra de tamaño cero", FICHA, () => cambia(ficha, "</head>", "<style>.offer-now{display:inline-block;width:0;overflow:hidden}</style></head>"), { estado: "marcado" }],
   ["precio actual oculto y anterior visible", FICHA, () => cambia(conAnterior, '<span class="price-now">', '<span class="price-now d-none">'), { estado: "marcado" }],
 ];
 
@@ -602,6 +638,9 @@ await prueba("ficha en el popup: sin sesión, precio ambiguo, canonical discorda
   const DISCORDANTE = "/es/productdetail/9000004-discordante-ficticio/";
   const OCULTO = "/es/productdetail/9000005-oculto-ficticio/";
   const BLOQUEO = "/es/productdetail/9000006-bloqueo-ficticio/";
+  const HERMANA = "/es/productdetail/9000007-hermana-ficticio/";
+  const RECORTADA = "/es/productdetail/9000008-recortada-ficticio/";
+  const LOWPRICE = "/es/productdetail/9000009-lowprice-ficticio/";
   const canonDe = (html, ruta) => cambia(html, CANON, `<link rel="canonical" href="${ORIGEN}${ruta}">`);
   await conCopiaConHost(
     {
@@ -610,6 +649,9 @@ await prueba("ficha en el popup: sin sesión, precio ambiguo, canonical discorda
       [DISCORDANTE]: ficha,
       [OCULTO]: canonDe(cambia(ficha, '<span class="price-now">', '<span hidden class="price-now">'), OCULTO),
       [BLOQUEO]: fixture("captcha.html"),
+      [HERMANA]: canonDe(hermana(""), HERMANA),
+      [RECORTADA]: canonDe(enAhora('<span class="offer-now"', '<span class="offer-now visually-hidden"'), RECORTADA),
+      [LOWPRICE]: canonDe(cambia(ficha, "</body>", relacionado('<span itemprop="price lowPrice">0,99</span>')), LOWPRICE),
       "/es/checkout/": ficha,
     },
     async (context, id) => {
@@ -619,6 +661,9 @@ await prueba("ficha en el popup: sin sesión, precio ambiguo, canonical discorda
         [DISCORDANTE, /Precio sin dato: la ficha no deja claro cuál es el precio actual\.[\s\S]*canonical no coincide/],
         [OCULTO, /Precio sin dato: la ficha no deja claro cuál es el precio actual\.[\s\S]*oculto/],
         [BLOQUEO, /Eroski muestra una verificación o un bloqueo\. No se ha leído nada\./],
+        [HERMANA, /Precio sin dato[\s\S]*no es el de la descripción del título/],
+        [RECORTADA, /Precio sin dato[\s\S]*oculto/],
+        [LOWPRICE, /Precio sin dato[\s\S]*otro precio/],
         ["/es/checkout/", /Esta pestaña no es tu cesta ni una ficha de producto de Eroski\./],
       ];
       for (const [ruta, re] of esperado) {

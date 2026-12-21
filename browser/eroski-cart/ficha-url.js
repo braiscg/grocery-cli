@@ -8,6 +8,11 @@
 // https://supermercado.eroski.es/es/productdetail/<id>-<slug>/, sin
 // parámetros ni fragmento; si no, null. Solo se ha observado esa forma.
 globalThis.idDeFichaEroski = function idDeFichaEroski(href) {
+  // URL deja en "" un «?» o un «#» vacíos; se rechazan en el texto, antes
+  // de normalizar.
+  if (typeof href !== "string" || /[?#]/.test(href)) {
+    return null;
+  }
   let u;
   try {
     u = new URL(href);

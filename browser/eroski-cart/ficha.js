@@ -10,8 +10,9 @@
 // hace peticiones y no navega.
 //
 // La estructura es la de dos fichas vistas con el navegador de Brais y
-// revisadas offline: un único bloque .special-offer-price dentro de
-// .product-description, con .price-offer, un meta[itemprop=priceCurrency]
+// revisadas offline: h1.description-title en div.description-text, hijo de
+// div.product-description (dentro de .product-item-sheet), y un único
+// .special-offer-price hijo directo de ese div, con .price-offer, un meta[itemprop=priceCurrency]
 // con EUR y un span.price-now con tres hijos: la etiqueta accesible
 // «ahora», span.offer-now[itemprop=price] y span.euro. Un .price-before con .offer-before[itemprop=price]
 // es un importe anterior: no es el precio actual y no se devuelve.
@@ -50,15 +51,27 @@
 
   const todos = (raiz, selector) => Array.from(raiz.querySelectorAll(selector));
   const texto = (el) => el.textContent.replace(/\s+/g, " ").trim();
-  // Visible: ni él ni un antecesor llevan una marca de ocultación ni tienen
-  // display none, y su visibilidad calculada es «visible».
+  // Visible: ni él ni un antecesor llevan una marca de ocultación, la clase
+  // visually-hidden, display none, opacidad 0 ni un recorte (clip o
+  // clip-path); su visibilidad calculada es «visible» y ocupa más de un
+  // píxel en cada dirección. La etiqueta «ahora» de price-now es hermana de
+  // la cifra, no antecesora, así que su ocultación no cuenta aquí.
   const visible = (el) => {
     for (let p = el; p; p = p.parentElement) {
-      if (oculto(p) || getComputedStyle(p).display === "none") {
+      const e = getComputedStyle(p);
+      if (
+        oculto(p) ||
+        p.classList.contains("visually-hidden") ||
+        e.display === "none" ||
+        e.opacity === "0" ||
+        (e.clip !== "auto" && e.clip !== "") ||
+        (e.clipPath !== "none" && e.clipPath !== "")
+      ) {
         return false;
       }
     }
-    return getComputedStyle(el).visibility === "visible";
+    const caja = el.getBoundingClientRect();
+    return getComputedStyle(el).visibility === "visible" && caja.width > 1 && caja.height > 1;
   };
   const dentro = (el, raiz) => raiz !== el && raiz.contains(el);
 
@@ -73,26 +86,45 @@
   if (idDeFicha(canonico) !== id || new URL(canonico).pathname !== location.pathname) {
     return marcado("El enlace canonical no coincide con la ficha abierta.");
   }
+  // Título y precio de la misma descripción, con la forma de las fichas
+  // observadas: h1.description-title dentro de div.description-text, hijo de
+  // div.product-description, y el único .special-offer-price hijo directo
+  // de ese mismo div.product-description, dentro de .product-item-sheet. Un
+  // precio de una descripción hermana no se combina con este título.
   const titulos = todos(document, "h1.description-title");
   if (titulos.length !== 1 || titulos[0].children.length !== 0 || texto(titulos[0]) === "" || !visible(titulos[0])) {
     return marcado("La ficha no tiene un único título visible.");
   }
   const nombre = texto(titulos[0]);
-
-  // Precio: un único bloque de precio, dentro de la descripción del producto.
+  const textoDescripcion = titulos[0].parentElement;
+  const descripcion = textoDescripcion && textoDescripcion.parentElement;
+  const esDiv = (el, clase) => el !== null && el.localName === "div" && el.classList.contains(clase);
+  if (!esDiv(textoDescripcion, "description-text") || !esDiv(descripcion, "product-description") || descripcion.closest(".product-item-sheet") === null) {
+    return marcado("El título no está en la descripción del producto.");
+  }
   const bloques = todos(document, ".special-offer-price");
-  if (bloques.length !== 1 || bloques[0].closest(".product-description") === null) {
-    return marcado("La ficha no tiene un único bloque de precio.");
+  if (bloques.length !== 1 || bloques[0].parentElement !== descripcion) {
+    return marcado("El precio no es el de la descripción del título.");
   }
   const bloque = bloques[0];
   if (todos(bloque, ".price-offer").length !== 1) {
     return marcado("La ficha no tiene un único bloque de precio.");
   }
 
-  // Divisa: un único meta priceCurrency en toda la página, dentro del bloque
-  // y con EUR exacto.
-  const divisas = todos(document, 'meta[itemprop="priceCurrency"]');
-  if (divisas.length !== 1 || !dentro(divisas[0], bloque)) {
+  // itemprop es una lista de términos separados por espacios: se miran los
+  // términos, no el valor entero. Cualquier término con «price» (price,
+  // lowPrice, priceCurrency…) cuenta como una entidad de precio.
+  const terminos = (el) => (el.getAttribute("itemprop") || "").split(/\s+/).filter((t) => t !== "");
+  const soloTermino = (el, t) => {
+    const ts = terminos(el);
+    return ts.length === 1 && ts[0] === t;
+  };
+  const dePrecio = todos(document, "[itemprop]").filter((el) => terminos(el).some((t) => /price/i.test(t)));
+
+  // Divisa: una única entidad priceCurrency en toda la página, un meta
+  // dentro del bloque, solo con ese término y con EUR exacto.
+  const divisas = dePrecio.filter((el) => terminos(el).includes("priceCurrency"));
+  if (divisas.length !== 1 || divisas[0].localName !== "meta" || !soloTermino(divisas[0], "priceCurrency") || !dentro(divisas[0], bloque)) {
     return marcado("La ficha no declara una única divisa para el precio.");
   }
   if (divisas[0].getAttribute("content") !== "EUR") {
@@ -111,22 +143,23 @@
   if (ahora.localName !== "span" || oferta.localName !== "span" || !dentro(ahora, bloque) || !dentro(oferta, ahora)) {
     return marcado("El precio actual no tiene la estructura esperada.");
   }
-  if (oferta.getAttribute("itemprop") !== "price" || oferta.children.length !== 0) {
+  if (!soloTermino(oferta, "price") || oferta.children.length !== 0) {
     return marcado("El precio actual no tiene la estructura esperada.");
   }
   if (oferta.closest(".price-before") !== null || ahora.closest(".price-before") !== null) {
     return marcado("El precio actual está dentro del importe anterior.");
   }
 
-  // Todo [itemprop=price] de la página es el precio actual o el importe
-  // anterior de este mismo bloque. Otro (de otro producto, de referencia o
-  // repetido) hace ambiguo cuál es el precio de la ficha.
-  for (const el of todos(document, '[itemprop="price"]')) {
-    if (el === oferta) {
+  // Toda entidad de precio de la página es la divisa, el precio actual o el
+  // importe anterior de este mismo bloque, cada una con un solo término.
+  // Otra (de otro producto, de referencia, lowPrice o repetida) hace ambiguo
+  // cuál es el precio de la ficha.
+  for (const el of dePrecio) {
+    if (el === oferta || el === divisas[0]) {
       continue;
     }
     const antes = el.closest(".price-before");
-    if (!el.classList.contains("offer-before") || antes === null || !dentro(antes, bloque) || ahora.contains(el)) {
+    if (!soloTermino(el, "price") || !el.classList.contains("offer-before") || antes === null || !dentro(antes, bloque) || ahora.contains(el)) {
       return marcado("La ficha tiene otro precio que no se sabe a qué corresponde.");
     }
   }

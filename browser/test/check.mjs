@@ -248,7 +248,7 @@ prueba("dirección de la ficha: solo /es/productdetail/<id>-<slug>/ exacta", () 
     "https://supermercado.eroski.es/es/productdetail/9000001-garbanzo-cocido-ficticio-400-g/": "9000001",
     "https://supermercado.eroski.es:443/es/productdetail/1-x/": "1",
     "https://SUPERMERCADO.eroski.es/es/productdetail/123456789012-pan-450g/": "123456789012",
-    "https://supermercado.eroski.es/es/productdetail/0900777-a/?": "0900777",
+    "https://supermercado.eroski.es/es/productdetail/0900777-a/": "0900777",
   };
   const no = [
     "http://supermercado.eroski.es/es/productdetail/9000001-garbanzo/",
@@ -268,6 +268,10 @@ prueba("dirección de la ficha: solo /es/productdetail/<id>-<slug>/ exacta", () 
     "https://supermercado.eroski.es/es/productdetail/9000001-garbanzo/x/",
     "https://supermercado.eroski.es/es/productdetail/9000001-garbanzo/?x=1",
     "https://supermercado.eroski.es/es/productdetail/9000001-garbanzo/#precio",
+    "https://supermercado.eroski.es/es/productdetail/9000001-garbanzo/?",
+    "https://supermercado.eroski.es/es/productdetail/9000001-garbanzo/#",
+    "https://supermercado.eroski.es/es/productdetail/9000001-garbanzo/?#",
+    "https://supermercado.eroski.es/es/productdetail/9000001-garbanzo/%3F",
     "https://supermercado.eroski.es/es/productdetail/9000001-garbanzo/;jsessionid=1",
     "https://supermercado.eroski.es/eu/productdetail/9000001-garbanzo/",
     "https://supermercado.eroski.es/es/checkout/productdetail/9000001-garbanzo/",
