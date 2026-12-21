@@ -43,6 +43,8 @@ func run(args []string) int {
 		err = cmdCategories(args[1:])
 	case "login":
 		err = cmdLogin(args[1:])
+	case "logout":
+		err = cmdLogout(args[1:])
 	case "cart":
 		err = cmdCart(args[1:])
 	case "usuals":
@@ -136,11 +138,13 @@ COMMANDS:
 
 CART (stores with account support, e.g. mercadona — you log in yourself):
   login [--user email]      log in with your OWN account (password read hidden, never stored)
+  logout                    remove the cached session from this computer (eroski)
   cart [get]                show your cart
   cart add <id> [qty]       add to cart (--max <eur> refuses an over-cap line)
   cart set <id> [qty]       set absolute qty (0 removes)
   cart clear                empty the cart
                             (the CLI fills the cart; you review and pay in the browser)
+                            eroski: cart get only; login not available yet, writes disabled
   usuals                    list regularly-bought items from local purchase history
                             --store <key>   filter to one store
                             --min N         minimum times bought (default 2)

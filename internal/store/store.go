@@ -61,7 +61,10 @@ type CartLine struct {
 	ID    string  `json:"id"`
 	Name  string  `json:"name"`
 	Qty   float64 `json:"qty"`
-	Price float64 `json:"price"` // unit price
+	Price float64 `json:"price"` // unit price; 0 when the store does not show it
+	// LineTotal is the amount the store shows for the line, when its meaning
+	// differs from Price × Qty or is only known for some quantities.
+	LineTotal float64 `json:"lineTotal,omitempty"`
 }
 
 // Cart is a snapshot of the user's authenticated cart.
@@ -89,6 +92,18 @@ type Carter interface {
 // (e.g. Mercadona). The CLI keeps the resulting token, never the password.
 type PasswordAuth interface {
 	Login(username, password string) error
+}
+
+// SessionEnder is a Carter whose cached session the CLI can remove. removed is
+// false when there was nothing to remove.
+type SessionEnder interface {
+	Logout() (removed bool, err error)
+}
+
+// LoginChecker is a Carter that can say, before any credential is read,
+// that login cannot run (e.g. its protocol is not known yet).
+type LoginChecker interface {
+	LoginReady() error
 }
 
 // CookieAuth is a Carter authenticated by pasting the user's own browser Cookie

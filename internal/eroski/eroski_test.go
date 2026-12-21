@@ -14,11 +14,13 @@ import (
 	"github.com/jgalea/grocery-cli/internal/store"
 )
 
-// route is one canned answer. A non-empty location sets the Location header.
+// route is one canned answer. A non-empty location sets the Location header;
+// each setCookie value becomes a Set-Cookie header.
 type route struct {
-	status   int
-	body     string
-	location string
+	status    int
+	body      string
+	location  string
+	setCookie []string
 }
 
 // fakeEroski serves canned answers for supermercado.eroski.es, in order.
@@ -59,6 +61,9 @@ func (f *fakeEroski) serve(w http.ResponseWriter, r *http.Request) {
 	f.routes = f.routes[1:]
 	if rt.location != "" {
 		w.Header().Set("Location", rt.location)
+	}
+	for _, c := range rt.setCookie {
+		w.Header().Add("Set-Cookie", c)
 	}
 	if rt.status == 0 {
 		rt.status = http.StatusOK
