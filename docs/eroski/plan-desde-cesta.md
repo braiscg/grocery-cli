@@ -18,11 +18,7 @@ Los permisos no cambian: `activeTab` y `scripting`. Para guardar no hace falta n
 1. Inicia sesión en Eroski como siempre y abre `https://supermercado.eroski.es/es/mycart/`.
 2. Pulsa el icono del complemento. Si la cesta se lee completa («N líneas en la cesta» o «Tu cesta está vacía»), aparece **Guardar lectura**. Púlsalo.
 3. El navegador guarda `lectura-cesta-eroski.json` en tu carpeta de descargas. Si ya había un archivo con ese nombre, lo guarda con un sufijo, como `lectura-cesta-eroski (1).json`. Abre la lista de descargas (Ctrl+J) y fíjate en el nombre exacto del archivo que acabas de guardar. Si el navegador te pregunta dónde guardar, puedes darle un nombre único.
-4. Usa ese archivo con su ruta y nombre exactos. Si prefieres tenerlo junto a `grocery.exe`, cópialo a esa carpeta con un nombre único. Por ejemplo, para la copia con sufijo:
-
-   ```powershell
-   Copy-Item "$HOME\Downloads\lectura-cesta-eroski (1).json" .\lectura-cesta-1.json
-   ```
+4. Usa ese archivo tal cual, con su ruta y nombre exactos. En la lista de descargas, pulsa **Mostrar en la carpeta**. En el Explorador, haz Mayús + clic derecho sobre el archivo y elige **Copiar como ruta**: así tienes la ruta completa, entre comillas, para pegarla en PowerShell. No hace falta mover, copiar, renombrar ni editar el archivo, y la CLI solo lo lee.
 
 **Guardar lectura** no aparece con una vista parcial, sin sesión, con una forma inesperada de la página, con un captcha o fuera de la cesta. El archivo solo lleva divisa, estado, total y, por línea, ID, cantidad e importe. No lleva nombres de producto, ni la dirección de la página, ni cookies, ni tu nombre.
 
@@ -41,25 +37,46 @@ Una línea por producto: ID de Eroski y, si quieres, la cantidad **objetivo**. S
 0777888
 ```
 
-En PowerShell, guárdala como `lista.txt` en ASCII:
+Para una prueba rápida no hace falta lista: pon los ID como argumentos, con objetivo 1 (sección 4).
+
+Para cantidades objetivo, crea expresamente un archivo de texto con un nombre nuevo, por ejemplo `lista-objetivo-1.txt`. Desde PowerShell, en la carpeta de `grocery.exe`:
 
 ```powershell
-Set-Content -Path lista.txt -Encoding ascii -Value "# lista ficticia: ID y cantidad objetivo","111222 2","333444 3","555666 1.5","0777888"
+notepad .\lista-objetivo-1.txt
 ```
+
+- Si el Bloc de notas pregunta si quieres crear el archivo, responde **Sí**: el nombre es nuevo.
+- Si el archivo se abre con contenido, ese nombre ya existe. Ciérralo sin guardar y prueba con otro número (`lista-objetivo-2.txt`).
+- Escribe tu lista o pega el bloque ficticio de arriba y guarda con **Guardar**. Si te ofrece codificación, elige **UTF-8** (no «UTF-8 con BOM») o **ANSI**.
 
 ## 4. Ejecutar el plan
 
 Desde la carpeta donde está `grocery.exe`:
 
-```powershell
-.\grocery.exe --store eroski plan --cart "$HOME\Downloads\lectura-cesta-eroski.json" --budget '40,00' -f lista.txt
-$LASTEXITCODE
-```
+1. Guarda en una variable la ruta exacta de la lectura, la que copiaste en la sección 2. Por ejemplo, si el navegador añadió un sufijo:
 
-Cambia la ruta de `--cart` por la del archivo que acabas de guardar: con sufijo, `"$HOME\Downloads\lectura-cesta-eroski (1).json"`; copiado junto al ejecutable, `.\lectura-cesta-1.json`.
+   ```powershell
+   $lectura = "$HOME\Downloads\lectura-cesta-eroski (1).json"
+   ```
+
+2. Prueba rápida, con un ID como argumento (objetivo 1):
+
+   ```powershell
+   .\grocery.exe --store eroski plan --cart $lectura 111222
+   $LASTEXITCODE
+   ```
+
+3. Con cantidades objetivo, techo y la lista de la sección 3:
+
+   ```powershell
+   .\grocery.exe --store eroski plan --cart $lectura --budget '40,00' -f .\lista-objetivo-1.txt
+   $LASTEXITCODE
+   ```
+
+Ninguno de estos comandos crea, cambia ni borra archivos: solo leen la lectura y la lista y escriben en pantalla.
 
 - `--budget` es opcional. Escríbelo **entre comillas simples**: sin ellas, PowerShell lee `40,00` como dos valores.
-- En lugar de `-f lista.txt` puedes poner los ID como argumentos, con objetivo 1: `... plan --cart "$HOME\Downloads\lectura-cesta-eroski.json" 111222 0777888`.
+- Puedes poner varios ID como argumentos, todos con objetivo 1: `.\grocery.exe --store eroski plan --cart $lectura 111222 0777888`.
 - Añade `--json` o `--toon` para una salida legible por programas.
 
 Ejemplo enteramente ficticio. Con esta lectura guardada:
@@ -110,7 +127,8 @@ error: plan incomplete: 3 lines to add without a verified price
 - **`PENDING` en una línea.** Hay que añadir unidades, pero ninguna fuente verifica todavía su precio. El importe que muestra la cesta nunca se usa como precio de ficha, aunque la cantidad sea 1.
 - **`forecast total`.** Si hay alguna línea pendiente, el total previsto queda `PENDING`: no se inventa. Si no hay nada que añadir, coincide con el total observado en la lectura.
 - **`budget`.** Es un techo para el total de toda la cesta después de las altas, incluidas las líneas que ya estaban. No es un gasto ni se suma a nada. `PENDING` indica el margen que queda sobre el total observado (en el ejemplo, 40,00 − 18,62 = 21,38 EUR), que no se puede comprobar hasta conocer los precios. `OVER` indica que el total observado ya supera el techo. `within` indica que no hay nada que añadir y el total observado no lo supera.
-- **`$LASTEXITCODE`.** Vale 0 solo si no hay nada que añadir y el techo, si lo has puesto, no se supera. Con líneas pendientes o con el techo superado vale 1. Un 0 tampoco es una aprobación.
+- **`complete` (en `--json` y `--toon`).** Solo indica que no faltan precios para calcular el total previsto, porque no hay nada que añadir. No dice nada del techo: eso está en `budget.status`.
+- **`$LASTEXITCODE`.** Vale 0 solo si se cumplen las dos cosas: `complete` es verdadero y, si has puesto `--budget`, el total observado no supera el techo (`budget.status` es `within`). Con líneas pendientes o con el techo superado vale 1. Un 0 tampoco es una aprobación.
 - **Errores sin plan.** Si el archivo no es una lectura completa (vista parcial, sin total, otra divisa, claves de más como un nombre de producto) o la lista tiene un ID o una cantidad que no valen, la CLI no imprime ningún plan y explica el problema sin copiar el contenido del archivo.
 
 ## 6. Límites
