@@ -200,6 +200,7 @@ func toolCompare(_ context.Context, _ *mcp.CallToolRequest, in mcpCompareArgs) (
 		Name  string  `json:"name,omitempty"`
 		Price float64 `json:"price,omitempty"`
 		Found bool    `json:"found"`
+		Err   string  `json:"error,omitempty"`
 	}
 	type storeResult struct {
 		Store      string       `json:"store"`
@@ -226,15 +227,16 @@ func toolCompare(_ context.Context, _ *mcp.CallToolRequest, in mcpCompareArgs) (
 				results[i] = r
 				return
 			}
-			for _, t := range in.Terms {
-				hits, e := st.Search(t, limit, in.Eco)
-				if e != nil || len(hits) == 0 {
-					r.Detail = append(r.Detail, itemResult{Term: t, Found: false})
-					continue
-				}
-				h, ok := match.Select(t, hits)
-				if !ok {
-					r.Detail = append(r.Detail, itemResult{Term: t, Found: false})
+			found, err := searchTerms(st, in.Terms, limit, in.Eco)
+			if err != nil {
+				r.Err = err.Error()
+				results[i] = r
+				return
+			}
+			for _, f := range found {
+				t, h := f.Term, f.Hit
+				if !f.Found {
+					r.Detail = append(r.Detail, itemResult{Term: t, Found: false, Err: errText(f.Err)})
 					continue
 				}
 				if h.Currency != "" {
