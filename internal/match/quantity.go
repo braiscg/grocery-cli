@@ -1,6 +1,7 @@
 package match
 
 import (
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -13,31 +14,52 @@ import (
 type Size struct {
 	Grams  float64 // total weight in grams; 0 if not a weight
 	ML     float64 // total volume in millilitres; 0 if not a volume
-	Count  float64 // pack count when no unit (e.g. "12 eggs")
+	Count  float64 // counted items ("12 uds", "docena", "eggs 12"); 0 if not counted
 	Packs  float64 // items in the pack; 1 for a single
 	HasQty bool
+	// Unclear is set when the text states an amount but not what the price buys,
+	// as in "pack 1 litro": no size is derived, and a sized request rejects it.
+	Unclear bool
 }
+
+const num = `\d+(?:[.,]\d+)?`
 
 var (
 	// Stores spell units their own way: "1ltr" (SPAR), "250gr", "46grms", "1 Ltr",
 	// and Spanish stores spell them out: "1 litro" (Eroski), "1 kilo".
 	unitAlt = `kgs?|kg|kilos?|grms|grms?|gramos?|gr|g|mililitros?|mls?|ml|ltrs?|ltr|litres?|liters?|litros?|l|cl`
-	sizeRE  = regexp.MustCompile(`(?i)(\d+(?:[.,]\d+)?)\s*(` + unitAlt + `)\b`)
-	// "6x1.5L", "4 x 500 ml", "3×80g"
-	multiRE = regexp.MustCompile(`(?i)(\d+)\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(` + unitAlt + `)\b`)
-	// Counted items: "12 uds" (Eroski), "12 unidades", "1 unidad".
-	countRE = regexp.MustCompile(`(?i)\b(\d+)\s*(?:unidades|unidad|uds|ud)\b\.?`)
-	// "docena", "media docena", "2 docenas", with an optional trailing "de"
-	// so "docena de huevos" leaves "huevos".
-	dozenRE = regexp.MustCompile(`(?i)(?:\b(\d+)\s+|\b(media)\s+)?\bdocenas?\b(?:\s+de\b)?`)
+	sizeRE  = regexp.MustCompile(`(?i)(` + num + `)\s*(` + unitAlt + `)\b`)
+	// "6x1.5L", "4 x 500 ml", "3×80g", and the spelled-out "6 unidades de 1 litro"
+	// or "6 briks de 1 litro".
+	multiRE = regexp.MustCompile(`(?i)\b(\d+)\s*(?:[x×]|` + itemWords + `\.?\s+de)\s*(` + num + `)\s*(` + unitAlt + `)\b`)
+	// "2 x 6 uds": two boxes of six.
+	countMultiRE = regexp.MustCompile(`(?i)\b(\d+)\s*[x×]\s*(\d+)\s*` + countWords + `\b\.?`)
+	// "12 uds" (Eroski), "12 unidades", "1 unidad", "1.000 uds".
+	countRE = regexp.MustCompile(`(?i)\b(\d+(?:\.\d{3})*)\s*` + countWords + `\b\.?`)
+	// "docena", "una docena", "media docena", "1/2 docena", "2,5 docenas", with an
+	// optional trailing "de" so "docena de huevos" leaves "huevos".
+	dozenRE = regexp.MustCompile(`(?i)(?:\b(\d+\s*/\s*\d+|` + num + `)\s*|\b(media|una|un)\s+)?\bdocenas?\b(?:\s+de\b)?`)
+	// A pack word with a single size and no composition ("pack 1 litro") hides how
+	// many items the price buys, so no size is derived from it.
+	packWordRE = regexp.MustCompile(`(?i)\b(?:pack|lote|multipack)\b`)
+
+	// Non-breaking and other fixed-width spaces that \s does not match.
+	spaceFold = strings.NewReplacer("\u00a0", " ", "\u202f", " ", "\u2007", " ", "½", " 1/2 ")
+)
+
+const (
+	countWords = `(?:unidades|unidad|uds|ud)`
+	itemWords  = `(?:unidades|unidad|uds|ud|botellas?|briks?|bricks?|latas?|envases?|tarros?)`
 )
 
 // ParseSize extracts the pack quantity from text, preferring an explicit multipack
 // (NxM) over a bare size. Hit.Unit (kg|L|u) and PricePerUnit are used only when the
-// name carries no parseable size.
+// name carries no parseable size. A count wins over an unlinked weight ("6 uds
+// (360 g)" is six items), and a quantity it cannot pin down yields no size rather
+// than a guessed one, so no per-unit price is derived from it.
 func ParseSize(text string, unit string, pricePerUnit float64) Size {
-	text = strings.TrimSpace(text)
-	if m := multiRE.FindStringSubmatch(text); len(m) == 4 {
+	text = strings.TrimSpace(spaceFold.Replace(text))
+	if m := multiRE.FindStringSubmatch(text); m != nil {
 		packs, _ := strconv.ParseFloat(m[1], 64)
 		if packs > 0 {
 			s := sizeFromMatch(m[2], m[3])
@@ -49,26 +71,21 @@ func ParseSize(text string, unit string, pricePerUnit float64) Size {
 			}
 		}
 	}
-	if m := sizeRE.FindStringSubmatch(text); len(m) == 3 {
+	if m := countMultiRE.FindStringSubmatch(text); m != nil {
+		packs, _ := strconv.ParseFloat(m[1], 64)
+		each, _ := strconv.ParseFloat(m[2], 64)
+		if packs > 0 && each > 0 {
+			return Size{Count: packs * each, Packs: packs, HasQty: true}
+		}
+	}
+	if n, ok := parseCount(text); ok {
+		return Size{Count: n, Packs: 1, HasQty: true}
+	}
+	if m := sizeRE.FindStringSubmatch(text); m != nil {
+		if packWordRE.MatchString(text) {
+			return Size{Unclear: true}
+		}
 		return sizeFromMatch(m[1], m[2])
-	}
-	if m := countRE.FindStringSubmatch(text); len(m) == 2 {
-		if n, _ := strconv.ParseFloat(m[1], 64); n > 0 {
-			return Size{Count: n, Packs: 1, HasQty: true}
-		}
-	}
-	if m := dozenRE.FindStringSubmatch(text); m != nil {
-		n := 12.0
-		switch {
-		case m[2] != "":
-			n = 6
-		case m[1] != "":
-			k, _ := strconv.ParseFloat(m[1], 64)
-			n = 12 * k
-		}
-		if n > 0 {
-			return Size{Count: n, Packs: 1, HasQty: true}
-		}
 	}
 	// Bare count: trailing integer with no unit (e.g. "eggs 12").
 	if f := strings.Fields(text); len(f) > 0 {
@@ -89,6 +106,40 @@ func ParseSize(text string, unit string, pricePerUnit float64) Size {
 		}
 	}
 	return Size{}
+}
+
+// parseCount reads "12 uds" or a dozen expression. A dozen whose multiplier is
+// not a whole number of items ("1/3 docena") is not a count.
+func parseCount(text string) (float64, bool) {
+	if m := countRE.FindStringSubmatch(text); m != nil {
+		n, _ := strconv.ParseFloat(strings.ReplaceAll(m[1], ".", ""), 64)
+		return n, n > 0
+	}
+	m := dozenRE.FindStringSubmatch(text)
+	if m == nil {
+		return 0, false
+	}
+	k := 1.0
+	switch {
+	case strings.EqualFold(m[2], "media"):
+		k = 0.5
+	case m[1] != "":
+		if a, b, ok := strings.Cut(m[1], "/"); ok {
+			x, _ := strconv.ParseFloat(strings.TrimSpace(a), 64)
+			y, _ := strconv.ParseFloat(strings.TrimSpace(b), 64)
+			if y == 0 {
+				return 0, false
+			}
+			k = x / y
+		} else {
+			k, _ = strconv.ParseFloat(strings.ReplaceAll(m[1], ",", "."), 64)
+		}
+	}
+	n := 12 * k
+	if n <= 0 || n != math.Trunc(n) {
+		return 0, false
+	}
+	return n, true
 }
 
 func sizeFromMatch(num, unit string) Size {
@@ -117,6 +168,7 @@ func (s Size) PerItem() Size {
 	}
 	s.Grams /= s.Packs
 	s.ML /= s.Packs
+	s.Count /= s.Packs
 	s.Packs = 1
 	return s
 }
@@ -141,70 +193,104 @@ func PerUnit(price float64, s Size) (value float64, unit string, ok bool) {
 
 // StripQuantity removes parsed quantity tokens so core product words remain.
 func StripQuantity(text string) string {
-	out := multiRE.ReplaceAllString(text, " ")
-	out = sizeRE.ReplaceAllString(out, " ")
-	out = countRE.ReplaceAllString(out, " ")
-	out = dozenRE.ReplaceAllString(out, " ")
+	out := spaceFold.Replace(text)
+	for _, re := range []*regexp.Regexp{multiRE, countMultiRE, countRE, dozenRE, sizeRE} {
+		out = re.ReplaceAllString(out, " ")
+	}
 	f := strings.Fields(out)
 	if len(f) > 0 {
 		last := f[len(f)-1]
 		if n, err := strconv.ParseFloat(strings.ReplaceAll(last, ",", "."), 64); err == nil && n > 0 {
 			f = f[:len(f)-1]
-			_ = n
 		}
 	}
 	return strings.Join(f, " ")
 }
 
-// SizeCompatible reports whether product size is within 2× of the requested size.
-// A single-item request is compared against the pack's per-item size, so asking for
-// "water 1.5L" still matches a 6x1.5L pack rather than being rejected as 9L. A pack
-// whose total is exactly the request also matches, so "leche 6 litros" finds a 6x1L
-// pack while a 6x500ml pack still fails a 2L request.
+// SizeCompatible reports whether a product's size satisfies the requested size.
 //
-// Counts must match exactly: a box of 6 or 24 eggs is not the dozen asked for.
-//
-// Weight and volume are compared against each other at 1ml ≈ 1g. Groceries sit near
-// enough to that density, and the alternative — skipping the check whenever the
-// dimensions differ — is what let a 150g kefir satisfy a "milk 1L" request. Honey
-// sold as 500g still matches a 500ml request; a 150g pot no longer matches a litre.
+//   - A count ("huevos 12 unidades") needs a product whose count is known and equal,
+//     either in total or per item of a multipack. Weight or volume never stands in.
+//   - An explicit pack ("water 4x500ml") needs the same number of items, the same
+//     dimension and the same per-item amount.
+//   - A single weight or volume is within 2× of the request. A multipack is compared
+//     by its per-item size, so "water 1.5L" still matches a 6x1.5L pack rather than
+//     being rejected as 9L. Weight and volume compare at 1ml ≈ 1g: the alternative,
+//     skipping the check whenever the dimensions differ, is what let a 150g kefir
+//     satisfy a "milk 1L" request. A product with no parsed size passes here, as it
+//     always has; Select prefers products whose size is known to be exact. A pack
+//     whose contents the name leaves unclear never passes a sized request.
 func SizeCompatible(want, got Size) (ok bool, reason string) {
-	if !want.HasQty {
+	switch {
+	case !want.HasQty:
 		return true, ""
-	}
-	if !got.HasQty {
+	case got.Unclear:
+		return false, "pack size unclear"
+	case want.Count > 0:
+		return countCompatible(want, got)
+	case want.Packs > 1:
+		return packCompatible(want, got)
+	case !got.HasQty:
 		return true, "" // no product size to compare
 	}
-	if want.Packs <= 1 && got.Packs > 1 {
-		if want.Grams+want.ML > 0 && want.Grams+want.ML == got.Grams+got.ML {
-			return true, ""
-		}
-		got = got.PerItem()
-	}
+	got = got.PerItem()
 
-	const band = 2.0
-	within := func(a, b float64) (bool, string) {
-		r := a / b
-		if r < 1/band || r > band {
-			return false, "size mismatch"
-		}
-		return true, ""
-	}
-
-	// Mass and volume are interchangeable at density 1 for comparison purposes.
 	wantAmt := want.Grams + want.ML
 	gotAmt := got.Grams + got.ML
-	if wantAmt > 0 {
-		if gotAmt <= 0 {
-			return true, "" // product is counted, not measured; nothing to compare
-		}
-		return within(gotAmt, wantAmt)
+	if gotAmt <= 0 {
+		return true, "" // product is counted, not measured; nothing to compare
 	}
-	if want.Count > 0 && got.Count > 0 {
-		if got.Count != want.Count {
-			return false, "count mismatch"
-		}
-		return true, ""
+	if r := gotAmt / wantAmt; r < 0.5 || r > 2 {
+		return false, "size mismatch"
 	}
 	return true, ""
 }
+
+func countCompatible(want, got Size) (bool, string) {
+	total := got.Count
+	if total == 0 && got.Grams+got.ML > 0 && got.Packs > 1 {
+		total = got.Packs // "6x1 L" is six items
+	}
+	if !got.HasQty || total == 0 {
+		return false, "count unknown"
+	}
+	if want.Packs > 1 {
+		if got.Packs != want.Packs || total != want.Count {
+			return false, "pack mismatch"
+		}
+		return true, ""
+	}
+	if total == want.Count || (got.Packs > 1 && total/got.Packs == want.Count) {
+		return true, ""
+	}
+	return false, "count mismatch"
+}
+
+func packCompatible(want, got Size) (bool, string) {
+	if !got.HasQty {
+		return false, "pack unknown"
+	}
+	if got.Packs != want.Packs || got.Count != want.Count ||
+		(want.Grams > 0) != (got.Grams > 0) || (want.ML > 0) != (got.ML > 0) ||
+		!same(want.Grams, got.Grams) || !same(want.ML, got.ML) {
+		return false, "pack mismatch"
+	}
+	return true, ""
+}
+
+// exactSize reports whether got is exactly the requested size in the requested
+// dimension, per item for a single request against a multipack.
+func exactSize(want, got Size) bool {
+	if !want.HasQty || !got.HasQty {
+		return false
+	}
+	if want.Count > 0 || want.Packs > 1 {
+		ok, _ := SizeCompatible(want, got)
+		return ok
+	}
+	got = got.PerItem()
+	return (want.Grams > 0) == (got.Grams > 0) && (want.ML > 0) == (got.ML > 0) &&
+		same(want.Grams, got.Grams) && same(want.ML, got.ML)
+}
+
+func same(a, b float64) bool { return math.Abs(a-b) < 0.5 }

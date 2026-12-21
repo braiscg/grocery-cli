@@ -122,6 +122,7 @@ func Select(term string, hits []store.Hit) (store.Hit, bool) {
 	}
 
 	termSize := ParseSize(term, "", 0)
+	passing = preferExact(termSize, passing)
 	byUnit := perUnitComparable(passing)
 	sort.SliceStable(passing, func(i, j int) bool {
 		a, b := passing[i], passing[j]
@@ -140,6 +141,23 @@ func Select(term string, hits []store.Hit) (store.Hit, bool) {
 		return a.Hit.ID < b.Hit.ID
 	})
 	return passing[0].Hit, true
+}
+
+// preferExact keeps only the hits whose size is exactly the requested one, when
+// any is. "leche entera 1,5 litros" then buys the 1.5L bottle, not a 6x1L pack
+// that is cheaper per litre but holds bottles of another size. A 6x1.5L pack is
+// still exact per bottle, so it competes with the single bottle on €/L.
+func preferExact(want Size, rs []Result) []Result {
+	var exact []Result
+	for _, r := range rs {
+		if exactSize(want, ParseSize(r.Hit.Name, r.Hit.Unit, r.Hit.PricePerUnit)) {
+			exact = append(exact, r)
+		}
+	}
+	if len(exact) == 0 {
+		return rs
+	}
+	return exact
 }
 
 // EffectivePerUnit is the comparable value-for-money figure for a hit: what a
@@ -196,14 +214,21 @@ func TopCandidates(term string, hits []store.Hit, n int) []Result {
 		return nil
 	}
 	scored := ScoreAll(term, hits)
+	termSize := ParseSize(term, "", 0)
+	exact := func(r Result) bool {
+		return r.Passed && exactSize(termSize, ParseSize(r.Hit.Name, r.Hit.Unit, r.Hit.PricePerUnit))
+	}
 	sort.SliceStable(scored, func(i, j int) bool {
 		a, b := scored[i], scored[j]
 		if a.Passed != b.Passed {
 			return a.Passed
 		}
+		if ea, eb := exact(a), exact(b); ea != eb {
+			return ea
+		}
 		if a.Passed && b.Passed {
-			pa := priceKey(a.Hit, ParseSize(term, "", 0))
-			pb := priceKey(b.Hit, ParseSize(term, "", 0))
+			pa := priceKey(a.Hit, termSize)
+			pb := priceKey(b.Hit, termSize)
 			if pa != pb {
 				return pa < pb
 			}
