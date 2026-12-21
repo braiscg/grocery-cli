@@ -35,6 +35,8 @@ func run(args []string) int {
 		err = cmdCompare(args[1:])
 	case "total":
 		err = cmdTotal(args[1:])
+	case "plan":
+		err = cmdPlan(args[1:])
 	case "product":
 		err = cmdProduct(args[1:])
 	case "categories":
@@ -126,7 +128,7 @@ COMMANDS:
                             --detail         show the matched product per item
                             --eco
   total [-f file]           deterministic basket total from '<id> [qty]' lines
-  product <id>              product detail (price, brand, origin, ingredients, nutrition)
+`+planHelp+`  product <id>              product detail (price, brand, origin, ingredients, nutrition)
   categories [--id N]       category tree, or one category's products with --id
                             --depth N, --limit N, --eco, --cheapest
 

@@ -36,7 +36,8 @@ func newCommonFlags(name string) (*flag.FlagSet, *common) {
 }
 
 // newStore resolves the selected store (flag > env > default) into an adapter.
-func newStore(c *common) (store.Store, error) {
+// Tests replace it to run commands against a store double.
+var newStore = func(c *common) (store.Store, error) {
 	key := firstNonEmpty(c.store, os.Getenv("GROCERY_STORE"), registry.Default)
 	return registry.Get(key, c.lang, stderrLogf)
 }
