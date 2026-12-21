@@ -34,6 +34,9 @@ jobs:
       - name: make check
         run: make check
 
+      - name: browser extension checks (node, no dependencies)
+        run: make js-check
+
       - name: gofmt left the tree unchanged
         run: git diff --exit-code
 
