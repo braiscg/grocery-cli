@@ -70,6 +70,12 @@ const cambia = (base, de, a) => {
   return r;
 };
 
+const cambiaTodos = (base, de, a) => {
+  const r = base.replaceAll(de, a);
+  assert.notEqual(r, base, `la variante no cambia la página: ${de}`);
+  return r;
+};
+
 const LINEAS = [
   { id: "9000001", nombre: "Garbanzo cocido ficticio 400 g", cantidad: "1", importe: "1,35", porUnidad: true },
   { id: "900002", nombre: "Pan de molde ficticio 450 g", cantidad: "3", importe: "2,75", porUnidad: false },
@@ -105,6 +111,18 @@ const casos = [
   ["IDs que no coinciden", CESTA, () => cambia(dos, 'data-productid="900002"', 'data-productid="900003"'), { estado: "marcado" }],
   ["producto repetido", CESTA, () => dos.replaceAll("900002", "9000001"), { estado: "marcado" }],
   ["línea sin nombre", CESTA, () => cambia(dos, "<p>Garbanzo cocido ficticio 400 g</p>", "<p> </p>"), { estado: "marcado" }],
+  // Regresiones de la revisión de 0d6a346.
+  ["cierre de sesión con puerto 8443", CESTA, () => cambia(vacia, logout, "https://areacliente.eroski.es:8443/areacliente/es/logout?service=ficticio"), { estado: "sin-sesion" }],
+  ["cierre de sesión con credenciales en la URL", CESTA, () => cambia(vacia, logout, "https://u:p@areacliente.eroski.es/areacliente/es/logout"), { estado: "sin-sesion" }],
+  ["dos cifras en la caja del total", CESTA, () => cambia(dos, '<span class="shopping-cart-mobile"><span class="price"><span>4,10</span>', '<span class="shopping-cart-mobile"><span class="price"><span>4,10</span><span>9,99</span>'), { estado: "marcado" }],
+  ["total en otra divisa", CESTA, () => cambiaTodos(dos, '<span>4,10</span><span class="euro">€</span>', '<span>4,10</span><span class="euro">$</span>'), { estado: "marcado" }],
+  ["total sin símbolo del euro", CESTA, () => cambiaTodos(dos, '<span>4,10</span><span class="euro">€</span>', "<span>4,10</span>"), { estado: "marcado" }],
+  ["texto suelto en la caja del total", CESTA, () => cambiaTodos(dos, '<span>4,10</span><span class="euro">€</span>', '<span>4,10</span><span class="euro">€</span> + 2,00 USD'), { estado: "marcado" }],
+  ["segunda cifra en el importe de una línea", CESTA, () => cambia(dos, '<span>1,35</span><span class="euro">€</span>', '<span>1,35</span><span class="euro">€</span><span>0,90</span>'), { estado: "marcado" }],
+  ["importe de línea en otra divisa", CESTA, () => cambia(dos, '<span>1,35</span><span class="euro">€</span>', '<span>1,35</span><span class="euro">GBP</span>'), { estado: "marcado" }],
+  ["párrafo añadido antes del nombre", CESTA, () => cambia(dos, "<p>Garbanzo cocido ficticio 400 g</p>", "<p>Oferta 2x1</p><p>Garbanzo cocido ficticio 400 g</p>"), { estado: "marcado" }],
+  ["párrafo anidado además del nombre", CESTA, () => cambia(dos, '<div class="offer_alerts"></div>', '<div class="offer_alerts"><p>Oferta</p></div>'), { estado: "marcado" }],
+  ["nombre con marcado dentro", CESTA, () => cambia(dos, "<p>Garbanzo cocido ficticio 400 g</p>", "<p><b>Oferta</b> Garbanzo cocido ficticio 400 g</p>"), { estado: "marcado" }],
 ];
 
 const navegador = await pw.chromium.launch({ executablePath: CHROMIUM, args: ARGS });

@@ -69,7 +69,8 @@
     return resultado("sin-sesion");
   }
   const cierres = todos(bloques[0], "a[href]").filter(
-    (a) => a.protocol === "https:" && a.hostname === "areacliente.eroski.es" && a.pathname === "/areacliente/es/logout",
+    // origin incluye el puerto: https://areacliente.eroski.es:8443 no vale.
+    (a) => a.origin === "https://areacliente.eroski.es" && a.username === "" && a.password === "" && a.pathname === "/areacliente/es/logout",
   );
   if (cierres.length > 1) {
     return marcado("Hay más de un enlace de cierre de sesión.");
@@ -89,17 +90,27 @@
   const IMPORTE = /^(?:0|[1-9][0-9]{0,2}(?:\.[0-9]{3})*),[0-9]{2}$/;
   const CANTIDAD = /^[0-9]{1,4}(?:,[0-9]{1,3})?$/;
 
-  // <... class="price"><span>1,35</span><span class="euro">€</span></...>
+  // Exactamente <... class="price"><span>1,35</span><span class="euro">€</span></...>:
+  // dos hijos, la cifra y el símbolo del euro, sin más texto ni elementos.
+  // Una segunda cifra, otra divisa o texto suelto hacen el importe ambiguo.
   const importe = (raiz) => {
     const cajas = todos(raiz, ".price");
     if (cajas.length !== 1) {
       return null;
     }
-    const primero = cajas[0].firstElementChild;
-    if (!primero || primero.localName !== "span") {
+    const caja = cajas[0];
+    const sueltos = Array.from(caja.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim() !== "");
+    if (sueltos.length !== 0 || caja.children.length !== 2) {
       return null;
     }
-    const valor = primero.textContent.trim();
+    const [cifra, divisa] = caja.children;
+    if (cifra.localName !== "span" || cifra.children.length !== 0 || cifra.classList.length !== 0) {
+      return null;
+    }
+    if (divisa.localName !== "span" || divisa.className !== "euro" || divisa.children.length !== 0 || divisa.textContent.trim() !== "€") {
+      return null;
+    }
+    const valor = cifra.textContent.trim();
     return IMPORTE.test(valor) ? valor : null;
   };
 
@@ -180,8 +191,11 @@
     if (descripciones.length !== 1) {
       return marcado("Una línea no tiene una única descripción.");
     }
-    const parrafo = Array.from(descripciones[0].children).find((el) => el.localName === "p");
-    const nombre = parrafo ? texto(parrafo) : "";
+    // Un único párrafo en toda la descripción, hijo directo y solo con
+    // texto. Si hay más, no se sabe cuál es el nombre.
+    const parrafos = todos(descripciones[0], "p");
+    const unico = parrafos.length === 1 && parrafos[0].parentElement === descripciones[0] && parrafos[0].children.length === 0;
+    const nombre = unico ? texto(parrafos[0]) : "";
     if (nombre === "") {
       return marcado("Una línea no tiene nombre de producto.");
     }

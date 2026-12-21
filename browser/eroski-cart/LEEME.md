@@ -4,10 +4,13 @@ Complemento de Chrome y Edge que lee la cesta de supermercado.eroski.es en la pe
 
 ## Instalar (una vez)
 
-1. Abre `edge://extensions/` en Edge o `chrome://extensions/` en Chrome.
-2. Activa el **Modo de desarrollador**.
-3. Pulsa **Cargar descomprimida** (en Edge, «Cargar desempaquetada») y selecciona esta carpeta, la que contiene `manifest.json`.
-4. Opcional: fija el icono de la extensión en la barra.
+1. Si la has recibido en un ZIP: en el Explorador de Windows, haz clic derecho sobre el ZIP, elige **Extraer todo…** y pulsa **Extraer**. El navegador no carga el ZIP directamente.
+2. Abre `edge://extensions/` en Edge o `chrome://extensions/` en Chrome.
+3. Activa el **Modo de desarrollador**.
+4. Pulsa **Cargar descomprimida** (en Edge, «Cargar desempaquetada»). Elige la carpeta extraída que tiene **directamente dentro** `manifest.json` (se llama `eroski-cart`), no la carpeta que la contiene ni el ZIP. Si al abrirla no ves `manifest.json`, entra un nivel más.
+5. Opcional: fija el icono de la extensión en la barra.
+
+No borres ni muevas esa carpeta después: el navegador la sigue usando.
 
 ## Usar
 
