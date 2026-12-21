@@ -74,12 +74,12 @@ type cartSnapshot struct {
 // the signed-in header's logout link and the line count Eroski prints matches
 // the lines on the page.
 func (c *Client) readCart(s *memSession) (*cartSnapshot, error) {
-	if !s.has(host) {
-		return nil, errSessionExpired
-	}
 	req, err := http.NewRequest(http.MethodGet, cartURL, nil)
 	if err != nil {
 		return nil, errHopTransport
+	}
+	if !s.hasFor(req.URL) {
+		return nil, errSessionExpired
 	}
 	res, err := c.hop(s, req)
 	if err != nil {

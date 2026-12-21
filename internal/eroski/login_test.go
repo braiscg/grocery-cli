@@ -127,6 +127,11 @@ func TestParseLoginFormRejects(t *testing.T) {
 		"password not a password": strings.Replace(page, `type="password" name="password"`, `type="text" name="password"`, 1),
 		"no email":                strings.Replace(page, `<input type="email" name="email">`, "", 1),
 		"captcha field":           strings.Replace(page, `<button type="submit">`, `<input type="hidden" name="g-recaptcha-response" value=""><button type="submit">`, 1),
+		"readonly email":          strings.Replace(page, `<input type="email" name="email">`, `<input type="email" name="email" readonly>`, 1),
+		"disabled password":       strings.Replace(page, `<input type="password" name="password">`, `<input type="password" name="password" disabled>`, 1),
+		"password in hidden box":  strings.Replace(page, `<label>Contraseña`, `<label hidden>Contraseña`, 1),
+		"disabled hidden field":   strings.Replace(page, `name="idFB" value=""`, `name="idFB" value="" disabled`, 1),
+		"disabled fieldset":       strings.Replace(strings.Replace(page, `<label>Email`, `<fieldset disabled><label>Email`, 1), `<button type="submit">`, `</fieldset><button type="submit">`, 1),
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -139,6 +144,19 @@ func TestParseLoginFormRejects(t *testing.T) {
 			}
 			noCredentials(t, err.Error())
 		})
+	}
+}
+
+// Buttons are not entries, named or not.
+func TestParseLoginFormIgnoresButtons(t *testing.T) {
+	page := strings.Replace(fixture(t, "login_page.html"), `<button type="submit">Entrar</button>`,
+		`<button type="submit" name="entrar" value="1">Entrar</button><input type="submit" name="enviar" value="x"><input type="image" name="img" src="x.png">`, 1)
+	f, err := parseLoginForm([]byte(page), loginPageURLParsed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.hidden) != 5 {
+		t.Fatalf("hidden = %d", len(f.hidden))
 	}
 }
 
@@ -184,8 +202,22 @@ func TestParseSMSChallenge(t *testing.T) {
 		t.Fatal("the code field is not state")
 	}
 	noCredentials(t, fmt.Sprintf("%v %+v %#v", ch, ch, ch))
-	if err := ch.confirm("123456"); !errors.Is(err, errSMSStepUnknown) {
-		t.Fatalf("confirm = %v", err)
+	c, m, _ := multiClient()
+	if err := c.confirmSMS(newMemSession(), ch, "123456"); !errors.Is(err, errLoginBlockedByEvidence) || len(m.seen) != 0 {
+		t.Fatalf("confirmSMS = %v after %d requests", err, len(m.seen))
+	}
+}
+
+// The page's script fields may be present; they are not state.
+func TestParseSMSChallengeOptionalFields(t *testing.T) {
+	page := strings.Replace(fixture(t, "login_sms.html"), `<button type="button">`,
+		`<input type="hidden" name="ip" value=""><input type="hidden" name="honeypot" value=""><input type="hidden" name="idDispositivo" value=""><button type="button" name="b">`, 1)
+	ch, err := parseSMSChallenge([]byte(page))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ch.state["ip"]; ok || len(ch.state) != 10 {
+		t.Fatalf("state has %d names", len(ch.state))
 	}
 }
 
@@ -203,6 +235,9 @@ func TestParseSMSChallengeRejects(t *testing.T) {
 		"unexpected field":    strings.Replace(page, code, code+`<input type="hidden" name="otro" value="x">`, 1),
 		"state field visible": strings.Replace(page, `type="hidden" name="clave1"`, `type="text" name="clave1"`, 1),
 		"login form instead":  fixture(t, "login_page.html"),
+		"readonly code":       strings.Replace(page, code, `<input type="text" name="smsCode" readonly>`, 1),
+		"disabled code":       strings.Replace(page, code, `<input type="text" name="smsCode" disabled>`, 1),
+		"code as checkbox":    strings.Replace(page, code, `<input type="checkbox" name="smsCode">`, 1),
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -244,7 +279,7 @@ func TestStartLoginStopsAtSMS(t *testing.T) {
 	if post.cookie != "" || post.form.Get("password") != testPassword || post.form.Get("fromApp") != "app-ficticia" {
 		t.Fatalf("POST cookie %q, %d fields", post.cookie, len(post.form))
 	}
-	if !s.has(host) || !s.has(ssoHost) {
+	if !s.hasFor(mustURL(loginPageURL)) || !s.hasFor(mustURL(authFormURL)) {
 		t.Fatal("cookies not kept in memory per host")
 	}
 	if clock.slept != time.Second {
@@ -350,15 +385,38 @@ func TestHopRefusesOtherHosts(t *testing.T) {
 	}
 }
 
-// Cookies from an answer stay with its host; an expiring cookie is dropped.
-func TestMemSessionTake(t *testing.T) {
+// The standard jar handles expiry, Path and same-name cookies; on top of it a
+// cookie only goes back to the exact host that set it.
+func TestMemSessionCookies(t *testing.T) {
 	s := newMemSession()
-	shop, _ := url.Parse("https://supermercado.eroski.es/es/login/")
-	s.take(shop, []*http.Cookie{{Name: "A", Value: "1"}, {Name: "B", Value: "2"}})
-	s.take(shop, []*http.Cookie{{Name: "A", Value: "3"}, {Name: "B", MaxAge: -1}})
-	other, _ := url.Parse("https://evil.example.com/")
-	s.take(other, []*http.Cookie{{Name: "C", Value: "4"}})
-	if len(s.cookies) != 1 || len(s.cookies[host]) != 1 || s.cookies[host][0].Value != "3" {
-		t.Fatalf("cookies = %d hosts, %d for the shop", len(s.cookies), len(s.cookies[host]))
+	shop := mustURL("https://supermercado.eroski.es/es/login/")
+	s.take(shop, []*http.Cookie{
+		{Name: "A", Value: "root", Path: "/"},
+		{Name: "A", Value: "es", Path: "/es"},
+		{Name: "B", Value: "2", Path: "/"},
+		{Name: "W", Value: "wide", Path: "/", Domain: "eroski.es"},
+		{Name: "OLD", Value: "x", Path: "/", Expires: time.Now().Add(-time.Hour)},
+	})
+	s.take(shop, []*http.Cookie{{Name: "B", Path: "/", MaxAge: -1}})
+	s.take(mustURL("https://evil.example.com/"), []*http.Cookie{{Name: "C", Value: "4", Path: "/"}})
+	s.take(mustURL("http://supermercado.eroski.es/"), []*http.Cookie{{Name: "D", Value: "5", Path: "/"}})
+
+	cookieFor := func(u string) string {
+		req, _ := http.NewRequest(http.MethodGet, u, nil)
+		s.attach(req)
+		return req.Header.Get("Cookie")
+	}
+	if got := cookieFor("https://supermercado.eroski.es/es/mycart/"); got != "A=es; A=root; W=wide" {
+		t.Fatalf("shop /es Cookie = %q", got)
+	}
+	if got := cookieFor("https://supermercado.eroski.es/"); got != "A=root; W=wide" {
+		t.Fatalf("shop / Cookie = %q", got)
+	}
+	// W carried Domain=eroski.es, but it stays with the shop.
+	if got := cookieFor("https://areacliente.eroski.es/areacliente/es/nlrLogin"); got != "" {
+		t.Fatalf("SSO Cookie = %q", got)
+	}
+	if got := cookieFor("http://supermercado.eroski.es/"); got != "" {
+		t.Fatalf("plain HTTP Cookie = %q", got)
 	}
 }

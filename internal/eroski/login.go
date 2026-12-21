@@ -22,13 +22,12 @@ import (
 //     field and the hidden state fields returnToUrl, fromApp (twice),
 //     forceTEC, wtEid, wtT, email, clave1, recuerdame, relogin and
 //     tipoDobleVerificacion. Eroski sends the SMS at this point.
-//  3. The SMS form is submitted by JavaScript. Its endpoint, payload and what
-//     follows were not observed, so startLogin stops at the SMS screen and
-//     nothing submits a code.
+//  3. The SMS form is submitted by the page's script; login_return.go has
+//     what was observed from there on and why it cannot be sent.
 //
-// Nothing here is reachable from the CLI or the MCP: step 1 and 2 send the
-// password and trigger an SMS, and there is no point in that until step 3 is
-// known. The hidden values are kept in memory for the next step and never
+// Nothing here is reachable from the CLI or the MCP: steps 1 and 2 send the
+// password and trigger an SMS, and there is no point in that while the login
+// cannot be finished. The hidden values are kept in memory for the next step and never
 // printed; the SMS screen echoes the email and a clave1 field.
 
 const (
@@ -44,14 +43,14 @@ var (
 		"returnToUrl": 1, "fromApp": 2, "forceTEC": 1, "wtEid": 1, "wtT": 1, "email": 1,
 		"clave1": 1, "recuerdame": 1, "relogin": 1, "tipoDobleVerificacion": 1,
 	}
+	// smsOptional are hidden fields the SMS page may carry for its script.
+	smsOptional = map[string]bool{"ip": true, "honeypot": true, "idDispositivo": true, "toDobleVerificacion": true, "recuerdameDv": true}
 )
 
 var (
 	errLoginPage        = errors.New("eroski login: the login page did not answer as observed")
 	errLoginAnswer      = errors.New("eroski login: the answer to the credentials is neither the SMS screen nor anything recognised")
 	errLoginCredentials = errors.New("eroski login: email and password are required")
-	// errSMSStepUnknown: the SMS confirmation was never observed.
-	errSMSStepUnknown = errors.New("eroski login: the SMS confirmation step is not known yet; no code is sent")
 )
 
 func loginMarkup(format string, args ...any) error {
@@ -76,33 +75,60 @@ type smsChallenge struct {
 func (ch *smsChallenge) String() string   { return "eroski SMS challenge (values hidden)" }
 func (ch *smsChallenge) GoString() string { return ch.String() }
 
-// control is one named form control.
+// control is one named form control a browser would submit.
 type control struct {
 	name, typ, value string
 	node             *xhtml.Node
 }
 
-// formControls returns the named input, select, textarea and button controls
-// under form, skipping templates.
+// buttonTypes are input types that are buttons, not entries.
+var buttonTypes = map[string]bool{"submit": true, "button": true, "reset": true, "image": true}
+
+// formControls returns the named input, select and textarea controls under
+// form that a browser would submit: buttons are not entries, and disabled
+// controls (or those in a disabled fieldset) are not submitted. Templates are
+// skipped.
 func formControls(form *xhtml.Node) []control {
 	var out []control
 	for _, n := range find(form, func(n *xhtml.Node) bool {
 		switch n.Data {
-		case "input", "select", "textarea", "button":
+		case "input", "select", "textarea":
 			return attr(n, "name") != ""
 		}
 		return false
 	}) {
 		typ := strings.ToLower(strings.TrimSpace(attr(n, "type")))
-		if typ == "" && n.Data == "input" {
-			typ = "text"
-		}
 		if n.Data != "input" {
 			typ = n.Data
+		} else if typ == "" {
+			typ = "text"
+		}
+		if buttonTypes[typ] || disabledControl(n, form) {
+			continue
 		}
 		out = append(out, control{name: attr(n, "name"), typ: typ, value: attr(n, "value"), node: n})
 	}
 	return out
+}
+
+// disabledControl reports a disabled control or one inside a disabled
+// fieldset below form.
+func disabledControl(n, form *xhtml.Node) bool {
+	for p := n; p != nil && p != form; p = p.Parent {
+		if p == n && hasAttr(p, "disabled") {
+			return true
+		}
+		if p != n && p.Data == "fieldset" && hasAttr(p, "disabled") {
+			return true
+		}
+	}
+	return false
+}
+
+// editable reports a control the user can type into: not read-only and not
+// hidden or inert on its way to the root.
+func editable(c control) bool {
+	return !hasAttr(c.node, "readonly") && !concealedPath(c.node)
 }
 
 // parseLoginForm finds the one form on the login page that POSTs to the
@@ -137,12 +163,10 @@ func parseLoginForm(body []byte, page *url.URL) (*loginForm, error) {
 	for _, c := range formControls(form) {
 		seen[c.name]++
 		switch {
-		case c.name == "email" && (c.typ == "email" || c.typ == "text"):
-		case c.name == "password" && c.typ == "password":
+		case c.name == "email" && (c.typ == "email" || c.typ == "text") && editable(c):
+		case c.name == "password" && c.typ == "password" && editable(c):
 		case loginHidden[c.name] > 0 && c.typ == "hidden":
 			hidden.Add(c.name, c.value)
-		case c.typ == "button" || c.typ == "submit":
-			// The observed request carries no button name.
 		default:
 			return nil, loginMarkup("login form has an unexpected control")
 		}
@@ -202,11 +226,12 @@ func parseSMSChallenge(body []byte) (*smsChallenge, error) {
 	for _, c := range formControls(forms[0]) {
 		seen[c.name]++
 		switch {
-		case c.name == "smsCode" && c.typ != "hidden" && !concealedPath(c.node):
+		case c.name == "smsCode" && (c.typ == "text" || c.typ == "tel" || c.typ == "number" || c.typ == "password") && editable(c):
 		case smsHidden[c.name] > 0 && c.typ == "hidden":
 			state.Add(c.name, c.value)
-		case c.typ == "button" || c.typ == "submit":
-			// Buttons carry no state the observed request needs.
+		case smsOptional[c.name] && c.typ == "hidden":
+			// Present in the page but filled by the page's own script or
+			// derived from other fields; see smsPostBlockers.
 		default:
 			return nil, loginMarkup("SMS form has an unexpected or hidden control")
 		}
@@ -234,7 +259,7 @@ func concealedPath(n *xhtml.Node) bool {
 
 // startLogin runs the observed steps 1 and 2 in s and returns the SMS screen
 // state. It sends the password and makes Eroski send an SMS, so nothing calls
-// it outside tests until the confirmation step is known.
+// it outside tests while the confirmation cannot be sent.
 func (c *Client) startLogin(s *memSession, email, password string) (*smsChallenge, error) {
 	if strings.TrimSpace(email) == "" || password == "" {
 		return nil, errLoginCredentials
@@ -271,6 +296,3 @@ func (c *Client) startLogin(s *memSession, email, password string) (*smsChalleng
 	}
 	return ch, nil
 }
-
-// confirm would submit the code Brais types. The request was never observed.
-func (ch *smsChallenge) confirm(code string) error { return errSMSStepUnknown }

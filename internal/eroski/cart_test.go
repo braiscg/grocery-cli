@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -14,10 +15,18 @@ import (
 // shopSecret is a fake cookie value. No diagnostic may ever contain it.
 const shopSecret = "shop-cookie-value-ficticio"
 
+func mustURL(s string) *url.URL {
+	u, err := url.Parse(s)
+	if err != nil {
+		panic(err)
+	}
+	return u
+}
+
 func testSession() *memSession {
 	s := newMemSession()
-	s.cookies[host] = []*http.Cookie{{Name: "JSESSIONID", Value: shopSecret}}
-	s.cookies[ssoHost] = []*http.Cookie{{Name: "SSO", Value: "sso-value-ficticio"}}
+	s.take(mustURL("https://"+host+"/"), []*http.Cookie{{Name: "JSESSIONID", Value: shopSecret, Path: "/"}})
+	s.take(mustURL("https://"+ssoHost+"/"), []*http.Cookie{{Name: "SSO", Value: "sso-value-ficticio", Path: "/"}})
 	return s
 }
 

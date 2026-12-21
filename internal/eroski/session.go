@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 
 	"github.com/jgalea/grocery-cli/internal/store"
@@ -47,51 +48,47 @@ func allowedHost(u *url.URL) bool {
 	return u != nil && u.Scheme == "https" && u.User == nil && u.Port() == "" && authHosts[u.Hostname()]
 }
 
-// memSession holds the cookies of the shop and SSO hosts in memory. A cookie
-// is only sent back to the host that set it, over HTTPS; Domain never widens
-// it. Its String never shows a value.
+// memSession holds the cookies of the shop and SSO hosts in memory, one
+// standard cookie jar per host (expiry, Path and same-name cookies follow RFC
+// 6265). On top of the jar, a cookie only ever goes back to the exact host
+// that set it, over HTTPS: a Domain attribute never shares it with the other
+// host. Its String never shows a value.
 type memSession struct {
-	cookies map[string][]*http.Cookie // by host
+	jars map[string]*cookiejar.Jar
 }
 
-func newMemSession() *memSession { return &memSession{cookies: map[string][]*http.Cookie{}} }
+func newMemSession() *memSession {
+	s := &memSession{jars: map[string]*cookiejar.Jar{}}
+	for h := range authHosts {
+		j, _ := cookiejar.New(nil) // never fails with nil options
+		s.jars[h] = j
+	}
+	return s
+}
 
 func (s *memSession) String() string   { return "eroski session (in memory, values hidden)" }
 func (s *memSession) GoString() string { return s.String() }
 
-func (s *memSession) has(h string) bool { return s != nil && len(s.cookies[h]) > 0 }
+// hasFor reports whether the session would send any cookie with a request to u.
+func (s *memSession) hasFor(u *url.URL) bool {
+	return s != nil && allowedHost(u) && len(s.jars[u.Hostname()].Cookies(u)) > 0
+}
 
 func (s *memSession) attach(req *http.Request) {
 	if s == nil || !allowedHost(req.URL) {
 		return
 	}
-	for _, ck := range s.cookies[req.URL.Hostname()] {
-		req.AddCookie(&http.Cookie{Name: ck.Name, Value: ck.Value})
+	for _, ck := range s.jars[req.URL.Hostname()].Cookies(req.URL) {
+		req.AddCookie(ck)
 	}
 }
 
-// take records the cookies an answer from u set, replacing by name, and drops
-// the ones it expires.
+// take records the cookies an answer from u set.
 func (s *memSession) take(u *url.URL, set []*http.Cookie) {
-	if !allowedHost(u) {
+	if s == nil || !allowedHost(u) || len(set) == 0 {
 		return
 	}
-	h := u.Hostname()
-	for _, sc := range set {
-		if sc.Name == "" {
-			continue
-		}
-		kept := s.cookies[h][:0]
-		for _, old := range s.cookies[h] {
-			if old.Name != sc.Name {
-				kept = append(kept, old)
-			}
-		}
-		if sc.MaxAge >= 0 && sc.Value != "" {
-			kept = append(kept, &http.Cookie{Name: sc.Name, Value: sc.Value})
-		}
-		s.cookies[h] = kept
-	}
+	s.jars[u.Hostname()].SetCookies(u, set)
 }
 
 // hopResult is a classified answer. Location is set for a 3xx whose target is
@@ -107,10 +104,14 @@ func (c *Client) hop(s *memSession, req *http.Request) (*hopResult, error) {
 	if !allowedHost(req.URL) {
 		return nil, errHostNotAllowed
 	}
+	// A block recorded earlier (maybe by a search, whose diagnostic names its
+	// URL) is reported with the fixed text.
 	if err := c.gate.wait(); err != nil {
-		return nil, err
+		return nil, errHopBlocked
 	}
-	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	if req.Header.Get("Accept") == "" {
+		req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	}
 	req.Header.Set("Accept-Language", "es-ES,es;q=0.9")
 	req.Header.Set("User-Agent", userAgent)
 	s.attach(req)
@@ -121,9 +122,7 @@ func (c *Client) hop(s *memSession, req *http.Request) (*hopResult, error) {
 		return nil, errHopTransport
 	}
 	defer resp.Body.Close()
-	if s != nil {
-		s.take(req.URL, resp.Cookies())
-	}
+	s.take(req.URL, resp.Cookies())
 	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
 		return nil, c.gate.block(errHopBlocked)
 	}
