@@ -128,12 +128,18 @@ func (c *Client) activeCart() (*cartShape, error) {
 func (s *cartShape) toStore() *store.Cart {
 	out := &store.Cart{Currency: "EUR"}
 	for _, l := range s.Items {
-		out.Lines = append(out.Lines, store.CartLine{
+		line := store.CartLine{
 			ID:    l.ProductID,
 			Name:  strings.TrimSpace(l.name()),
 			Qty:   l.Quantity,
 			Price: l.FinalPrice.float(),
-		})
+		}
+		// The catalog and the CLI use the short retailer id; CartAdd/CartSet
+		// resolve it to this UUID.
+		if r := l.Product.RetailerProductID; r != "" && r != l.ProductID {
+			line.Aliases = []string{r}
+		}
+		out.Lines = append(out.Lines, line)
 		out.Count++
 	}
 	out.Total = s.Totals.ItemPriceAfterPromos.float()

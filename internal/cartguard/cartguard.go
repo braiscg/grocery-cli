@@ -1,9 +1,10 @@
 // Package cartguard wraps every cart write from the CLI and the MCP server
 // with checks that work on today's adapters. It validates the quantity, reads
-// the cart first (an expired session fails there), refuses a capped line whose
-// price it cannot verify, writes once, and reads the cart back. A write is only
-// reported as done when the cart shows the expected line, quantity and, for a
-// capped line, the verified price. It never retries.
+// the cart first, and, for a capped line, refuses a product whose identity,
+// currency or price it cannot verify. It writes once and reads the cart back:
+// a write is only reported as done when the line the request names (by ID or
+// adapter alias) has the expected quantity, every other line is unchanged and,
+// for a capped line, the currency and unit price match. It never retries.
 //
 // It does not prove that a person approved the write or that the session
 // belongs to a logged-in account rather than a guest: see issue #3.
@@ -54,12 +55,15 @@ func Write(st store.Store, ca store.Carter, r Request) (*store.Cart, error) {
 		return nil, err
 	}
 	before, err := readCart(ca)
+	if err == nil && r.Op != Clear {
+		_, _, err = before.target(r.ID)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCartUnreadable, err)
 	}
-	var unit int64 // verified unit price in cents; 0 when uncapped
+	var q *quote
 	if r.Max != 0 && r.Qty > 0 {
-		if unit, err = checkCap(st, r, before.currency); err != nil {
+		if q, err = checkCap(st, r, before.currency); err != nil {
 			return nil, err
 		}
 	}
@@ -75,22 +79,20 @@ func Write(st store.Store, ca store.Carter, r Request) (*store.Cart, error) {
 	}
 
 	after, rerr := readCart(ca)
-	if rerr != nil {
-		return nil, &WriteError{Req: r, Outcome: Uncertain, Err: errors.Join(werr, rerr)}
-	}
 	switch {
-	case after.sameQty(before.expect(r)):
-		if l, ok := after.lines[r.ID]; ok && unit > 0 {
-			if got, ok := money.Cents(l.Price); !ok || got != unit {
-				return nil, &WriteError{Req: r, Outcome: Applied, Err: fmt.Errorf("%w: the cart charges %v for %s, the verified price was %s",
-					ErrDiscrepancy, l.Price, r.ID, money.Format(unit))}
+	case rerr != nil:
+		return nil, &WriteError{Req: r, Outcome: Uncertain, Err: errors.Join(werr, rerr)}
+	case after.shows(before, r):
+		if q != nil {
+			if err := q.confirm(after, r.ID); err != nil {
+				return nil, &WriteError{Req: r, Outcome: Applied, Err: err}
 			}
 		}
 		if werr != nil {
 			return nil, &WriteError{Req: r, Outcome: Applied, Err: werr}
 		}
 		return after.raw, nil
-	case after.sameQty(before):
+	case after.sameAs(before):
 		if werr == nil {
 			werr = ErrDiscrepancy
 		}
@@ -116,31 +118,54 @@ func validate(r Request) error {
 	return nil
 }
 
-// checkCap verifies the unit price and applies the cap. currency is the
-// cart's; a product priced in another currency is refused.
-func checkCap(st store.Store, r Request, currency string) (int64, error) {
+// quote is the evidence --max was checked against.
+type quote struct {
+	unit     int64 // unit price in cents
+	currency string
+}
+
+// checkCap verifies the product's identity, currency and unit price, and
+// applies the cap. currency is the cart's.
+func checkCap(st store.Store, r Request, currency string) (*quote, error) {
 	capCents, ok := money.Cents(r.Max)
 	if !ok || capCents == 0 {
-		return 0, fmt.Errorf("%w: --max must be a positive amount, got %v", ErrOverCap, r.Max)
+		return nil, fmt.Errorf("%w: --max must be a positive amount, got %v", ErrOverCap, r.Max)
 	}
 	pd, err := st.Product(r.ID)
 	if err != nil {
-		return 0, fmt.Errorf("%w: product %s: %v", ErrPriceUnverifiable, r.ID, err)
+		return nil, fmt.Errorf("%w: product %s: %v", ErrPriceUnverifiable, r.ID, err)
 	}
-	if pd == nil {
-		return 0, fmt.Errorf("%w: product %s: empty response", ErrPriceUnverifiable, r.ID)
-	}
-	if pd.Currency != "" && currency != "" && pd.Currency != currency {
-		return 0, fmt.Errorf("%w: product %s is priced in %s, the cart in %s", ErrPriceUnverifiable, r.ID, pd.Currency, currency)
+	switch {
+	case pd == nil:
+		return nil, fmt.Errorf("%w: product %s: empty response", ErrPriceUnverifiable, r.ID)
+	case pd.ID != r.ID:
+		return nil, fmt.Errorf("%w: asked for product %s, the store returned %q", ErrPriceUnverifiable, r.ID, pd.ID)
+	case pd.Currency == "" || currency == "":
+		return nil, fmt.Errorf("%w: product %s currency %q, cart currency %q: both must be known", ErrPriceUnverifiable, r.ID, pd.Currency, currency)
+	case pd.Currency != currency:
+		return nil, fmt.Errorf("%w: product %s is priced in %s, the cart in %s", ErrPriceUnverifiable, r.ID, pd.Currency, currency)
 	}
 	unit, ok := money.Cents(pd.Price)
 	if !ok || unit == 0 {
-		return 0, fmt.Errorf("%w: product %s has no usable price (%v)", ErrPriceUnverifiable, r.ID, pd.Price)
+		return nil, fmt.Errorf("%w: product %s has no usable price (%v)", ErrPriceUnverifiable, r.ID, pd.Price)
 	}
 	if cost := int64(math.Round(float64(unit) * r.Qty)); cost > capCents {
-		return 0, fmt.Errorf("%w: %s × %s = %s exceeds %s", ErrOverCap, pd.Name, fmtQty(r.Qty), money.Format(cost), money.Format(capCents))
+		return nil, fmt.Errorf("%w: %s × %s = %s exceeds %s", ErrOverCap, pd.Name, fmtQty(r.Qty), money.Format(cost), money.Format(capCents))
 	}
-	return unit, nil
+	return &quote{unit: unit, currency: currency}, nil
+}
+
+// confirm checks that the cart read back charges the verified price, in the
+// verified currency, on the line for id.
+func (q *quote) confirm(after snapshot, id string) error {
+	if after.currency != q.currency {
+		return fmt.Errorf("%w: the cart now reports currency %q, the verified price was in %q", ErrDiscrepancy, after.currency, q.currency)
+	}
+	l, _, _ := after.target(id) // shows already required the line
+	if got, ok := money.Cents(l.Price); !ok || got != q.unit {
+		return fmt.Errorf("%w: the cart charges %v for %s, the verified price was %s", ErrDiscrepancy, l.Price, id, money.Format(q.unit))
+	}
+	return nil
 }
 
 // Outcome is what the cart showed after a write that failed or did not match.
@@ -171,7 +196,7 @@ func (e *WriteError) Error() string {
 func (e *WriteError) Unwrap() error { return e.Err }
 
 type snapshot struct {
-	lines    map[string]store.CartLine
+	lines    []store.CartLine
 	currency string
 	raw      *store.Cart
 }
@@ -184,49 +209,86 @@ func readCart(ca store.Carter) (snapshot, error) {
 	if c == nil {
 		return snapshot{}, errors.New("empty cart response")
 	}
-	s := snapshot{currency: c.Currency, lines: map[string]store.CartLine{}, raw: c}
+	seen := map[string]bool{}
 	for _, l := range c.Lines {
 		if math.IsNaN(l.Qty) || math.IsInf(l.Qty, 0) || l.Qty < 0 {
 			return snapshot{}, fmt.Errorf("cart line %s has quantity %v", l.ID, l.Qty)
 		}
-		if _, dup := s.lines[l.ID]; dup {
-			return snapshot{}, fmt.Errorf("cart lists %s twice", l.ID)
+		if l.ID == "" || seen[l.ID] {
+			return snapshot{}, fmt.Errorf("cart line id %q is empty or repeated", l.ID)
 		}
-		s.lines[l.ID] = l
+		seen[l.ID] = true
 	}
-	return s, nil
+	return snapshot{lines: c.Lines, currency: c.Currency, raw: c}, nil
 }
 
-// expect is the cart r should leave behind, by quantity.
-func (s snapshot) expect(r Request) snapshot {
-	out := snapshot{lines: map[string]store.CartLine{}}
-	if r.Op == Clear {
-		return out
+// target finds the one line that id names (by ID or alias).
+func (s snapshot) target(id string) (store.CartLine, bool, error) {
+	var hit store.CartLine
+	n := 0
+	for _, l := range s.lines {
+		if l.Is(id) {
+			hit, n = l, n+1
+		}
 	}
-	for id, l := range s.lines {
-		out.lines[id] = l
+	if n > 1 {
+		return store.CartLine{}, false, fmt.Errorf("%d cart lines answer to %s", n, id)
 	}
-	l := out.lines[r.ID]
-	if r.Op == Add {
-		l.Qty += r.Qty
-	} else {
-		l.Qty = r.Qty
-	}
-	if l.Qty == 0 {
-		delete(out.lines, r.ID)
-	} else {
-		out.lines[r.ID] = l
+	return hit, n == 1, nil
+}
+
+// others maps every line that id does not name to its quantity.
+func (s snapshot) others(id string) map[string]float64 {
+	out := map[string]float64{}
+	for _, l := range s.lines {
+		if !l.Is(id) {
+			out[l.ID] = l.Qty
+		}
 	}
 	return out
 }
 
-func (s snapshot) sameQty(o snapshot) bool {
-	if len(s.lines) != len(o.lines) {
+// shows reports whether s is what r should leave behind from before: the
+// target line (same identity) at the expected quantity, and every other line
+// untouched.
+func (s snapshot) shows(before snapshot, r Request) bool {
+	if r.Op == Clear {
+		return len(s.lines) == 0
+	}
+	if !sameQty(s.others(r.ID), before.others(r.ID)) {
 		return false
 	}
-	for id, l := range s.lines {
-		m, ok := o.lines[id]
-		if !ok || math.Abs(l.Qty-m.Qty) > 1e-9 {
+	was, had, _ := before.target(r.ID)
+	now, has, err := s.target(r.ID)
+	if err != nil {
+		return false
+	}
+	want := r.Qty
+	if r.Op == Add {
+		want += was.Qty
+	}
+	switch {
+	case want == 0:
+		return !has
+	case !has || (had && now.ID != was.ID):
+		return false
+	default:
+		return math.Abs(now.Qty-want) <= 1e-9
+	}
+}
+
+// sameAs reports whether s has exactly before's lines and quantities.
+func (s snapshot) sameAs(before snapshot) bool {
+	return sameQty(s.others(""), before.others(""))
+}
+
+func sameQty(a, b map[string]float64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for id, q := range a {
+		p, ok := b[id]
+		if !ok || math.Abs(q-p) > 1e-9 {
 			return false
 		}
 	}

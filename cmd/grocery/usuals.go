@@ -102,7 +102,7 @@ func recordCartAdd(st store.Store, id string, qty float64, cart *store.Cart) {
 	name := ""
 	price := 0.0
 	for _, l := range cart.Lines {
-		if l.ID == id {
+		if l.Is(id) {
 			name, price = l.Name, l.Price
 			break
 		}

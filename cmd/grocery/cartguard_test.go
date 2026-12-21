@@ -172,3 +172,62 @@ func TestMCPCartSetIsNotPurchaseHistory(t *testing.T) {
 		t.Fatalf("history = %v, %v", recs, err)
 	}
 }
+
+// qty omitted and qty 0 mean different things: add defaults to 1, set needs a
+// quantity and only an explicit 0 removes the line.
+func TestMCPQuantityContract(t *testing.T) {
+	cases := []struct {
+		name    string
+		tool    string
+		args    map[string]any
+		wantErr string
+		wantQty float64 // milk quantity left in the cart
+		writes  int
+	}{
+		{"add, qty omitted", "cart_add", map[string]any{"store": "fake", "id": "milk"}, "", 2, 1},
+		{"add, qty 0", "cart_add", map[string]any{"store": "fake", "id": "milk", "qty": 0}, "invalid quantity", 1, 0},
+		{"set, qty omitted", "cart_set", map[string]any{"store": "fake", "id": "milk"}, "qty is required", 1, 0},
+		{"set, qty 0", "cart_set", map[string]any{"store": "fake", "id": "milk", "qty": 0}, "", 0, 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFake()
+			f.Lines = []store.CartLine{{ID: "milk", Name: "Leche", Qty: 1, Price: 1.25}}
+			useStore(t, f)
+			res := callCart(t, c.tool, c.args)
+			if msg := resultText(res); res.IsError != (c.wantErr != "") || !strings.Contains(msg, c.wantErr) {
+				t.Fatalf("got error=%v %q, want %q", res.IsError, msg, c.wantErr)
+			}
+			var qty float64
+			for _, l := range f.Lines {
+				if l.ID == "milk" {
+					qty = l.Qty
+				}
+			}
+			if qty != c.wantQty || len(f.Writes) != c.writes {
+				t.Fatalf("qty = %v, writes = %v", qty, f.Writes)
+			}
+		})
+	}
+}
+
+// A store whose cart keys lines on another id than the catalog (Bonpreu) is
+// confirmed through the line's alias, and the history takes the price from that
+// cart line rather than from the product page.
+func TestMCPCartAddByCatalogIDConfirmed(t *testing.T) {
+	f := newFake()
+	f.CartIDs = map[string]string{"milk": "5d1f-uuid"}
+	f.CartPrice = 1.40
+	useStore(t, f)
+	res := callCart(t, "cart_add", map[string]any{"store": "fake", "id": "milk", "qty": 2})
+	if res.IsError {
+		t.Fatal(resultText(res))
+	}
+	if !strings.Contains(resultText(res), `"id":"5d1f-uuid"`) {
+		t.Fatalf("cart = %s", resultText(res))
+	}
+	recs, err := history.Load()
+	if err != nil || len(recs) != 1 || recs[0].UnitPrice != 1.40 || recs[0].ProductID != "milk" {
+		t.Fatalf("history = %+v, %v", recs, err)
+	}
+}

@@ -1,0 +1,8 @@
+{
+  "productId": "5d1f0c2e-7a3b-4c9d-8e6f-0a1b2c3d4e5f",
+  "quantity": 0,
+  "name": "Llet sencera 1 l",
+  "finalPrice": {"amount": "1.25", "currency": "EUR"},
+  "totalPrices": {"finalPrice": {"amount": "0.00", "currency": "EUR"}},
+  "product": {"name": "Llet sencera 1 l", "retailerProductId": "100200"}
+}

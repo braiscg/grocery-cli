@@ -17,6 +17,16 @@ type Store struct {
 	WriteLands bool    // with WriteErr: the change still reaches the cart
 	WriteSkew  float64 // the store applies qty+WriteSkew
 	CartPrice  float64 // if set, new cart lines get this unit price
+	// CartIDs maps a requested id to the id the cart keys the line on (like
+	// Bonpreu's short id → UUID); the requested id becomes the line's alias.
+	CartIDs map[string]string
+	// After a write: DropAliases leaves new lines without the requested id,
+	// WriteCurrency changes the cart currency, SideEffect bumps another line,
+	// RekeyTo gives the written line a new id (keeping its aliases).
+	DropAliases   bool
+	WriteCurrency string
+	SideEffect    bool
+	RekeyTo       string
 	// CartErrAfterWrite makes every CartGet fail once a write was attempted.
 	CartErrAfterWrite error
 	Writes            []string
@@ -98,7 +108,7 @@ func (s *Store) write(id string, qty float64, add bool) (*store.Cart, error) {
 	qty += s.WriteSkew
 	i := -1
 	for j, l := range s.Lines {
-		if l.ID == id {
+		if l.Is(id) {
 			i = j
 		}
 	}
@@ -111,8 +121,29 @@ func (s *Store) write(id string, qty float64, add bool) (*store.Cart, error) {
 		if s.CartPrice != 0 {
 			price = s.CartPrice
 		}
-		s.Lines = append(s.Lines, store.CartLine{ID: id, Name: name, Price: price})
+		line := store.CartLine{ID: id, Name: name, Price: price}
+		if cid, ok := s.CartIDs[id]; ok {
+			line.ID, line.Aliases = cid, []string{id}
+			if s.DropAliases {
+				line.Aliases = nil
+			}
+		}
+		s.Lines = append(s.Lines, line)
 		i = len(s.Lines) - 1
+	}
+	if s.WriteCurrency != "" {
+		s.Currency = s.WriteCurrency
+	}
+	if s.SideEffect {
+		for j := range s.Lines {
+			if j != i {
+				s.Lines[j].Qty++
+				break
+			}
+		}
+	}
+	if s.RekeyTo != "" {
+		s.Lines[i].ID = s.RekeyTo
 	}
 	if add {
 		s.Lines[i].Qty += qty

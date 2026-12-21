@@ -58,6 +58,26 @@ type CartLine struct {
 	Name  string  `json:"name"`
 	Qty   float64 `json:"qty"`
 	Price float64 `json:"price"` // unit price
+	// Aliases are other ids the adapter's CartAdd/CartSet accept for this same
+	// line, e.g. Bonpreu's short retailer id when ID is the cart UUID. They are
+	// not part of the public output; ID stays the line's id.
+	Aliases []string `json:"-"`
+}
+
+// Is reports whether id names this line: its ID or one of its Aliases.
+func (l CartLine) Is(id string) bool {
+	if id == "" {
+		return false
+	}
+	if l.ID == id {
+		return true
+	}
+	for _, a := range l.Aliases {
+		if a == id {
+			return true
+		}
+	}
+	return false
 }
 
 // Cart is a snapshot of the user's authenticated cart.
