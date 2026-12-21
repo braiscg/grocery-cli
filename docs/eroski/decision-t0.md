@@ -1,135 +1,160 @@
 # T0: decisión técnica provisional
 
-Fecha: 21/12/2026. Issue: #1. Estado: entrega parcial. La validación en vivo sigue en pausa por decisión de Brais.
+Fecha: 21/12/2026. Issue: #1. Estado: entrega parcial. La lectura ya está comprobada en el equipo de Brais. La escritura sigue sin probar y sin autorizar.
 
-Este documento separa tres cosas: lo que la evidencia ya comprueba, lo que sigue sin saberse y la decisión que se toma mientras tanto. Se basa en el comentario de #1 sobre el HTTP 403, en la revisión offline de #5 y en la de #7. Ninguna conclusión procede de una prueba nueva contra Eroski.
+Este documento separa lo que la evidencia comprueba, lo que sigue sin saberse y la decisión que se toma mientras tanto. Responde también a la pregunta de Brais: ¿se puede avanzar después de la prueba de lectura en su Windows?
+
+**Respuesta corta.** Sí, en tres cosas: la lectura por la vía del navegador, la preparación sin cuenta de una prueba de escritura de una unidad y el trabajo offline de #3 y #8. La escritura no se desbloquea. Que la lectura funcione no demuestra nada sobre la escritura. Este documento no habilita ninguna ruta de escritura en la CLI, el MCP ni la extensión.
 
 ## 1. Fuentes y límites de la evidencia
 
 | Fuente | Qué es | Qué no es |
 |---|---|---|
-| Búsqueda pública desde el servidor (#1) | Una petición del cliente desde el servidor que devolvió HTTP 403. La prueba se detuvo ahí. | Un diagnóstico de la causa del 403. |
-| Capturas del navegador habitual de Brais (#5, #7) | Observación de lo que hace la web de Eroski con su sesión, revisada offline y sin repetir peticiones. | Prueba de que el cliente de este repositorio tenga acceso. |
+| Búsqueda pública desde el servidor (#1) | Una petición del cliente que devolvió HTTP 403. La prueba se detuvo ahí. | Un diagnóstico de la causa del 403. |
+| Capturas del navegador habitual de Brais (#5, #7) | Lo que hace la web de Eroski con su sesión. Se revisaron offline, sin repetir peticiones. | Una prueba hecha con el cliente de este repositorio. |
+| Prerelease de la CLI en Windows ([v0.1.0-eroski.preview.1](https://github.com/braiscg/grocery-cli/releases/tag/v0.1.0-eroski.preview.1), PR #18) | Brais ejecutó en su equipo `search --exact-id` con un ID de catálogo conocido. | Una prueba de zona, de stock efectivo ni de acceso autenticado. |
+| Complemento de lectura en Windows ([v0.1.0-eroski.browser.preview.1](https://github.com/braiscg/grocery-cli/releases/tag/v0.1.0-eroski.browser.preview.1), PR #20) | Brais abrió su sesión normal, la verificó por SMS y el complemento leyó la cesta visible. | Una prueba de escritura, de login desde el cliente ni de expiración. |
 
-La evidencia manual describe el comportamiento de la web. No demuestra que la CLI pueda leer ni escribir.
+Este documento no reproduce ningún dato de la cesta de Brais: ni nombres, ni IDs, ni importes.
 
 ## 2. Comprobado
 
-- **Acceso del cliente desde el servidor.** La búsqueda pública devolvió HTTP 403. No hubo reintentos ni cambios para evitarlo.
-- **Identidad entre ficha y cesta.** En el navegador habitual, la ficha de producto y la línea de cesta enlazan el mismo ID de Eroski.
-- **Precio.** El único importe de la ficha coincide con el de la línea de cesta, que tiene cantidad 1. El contraste vale para una unidad.
-- **Referencia de ficha.** El enlace a una ficha incluye el ID y el nombre del producto.
-- **Cambios de cantidad.** Las capturas conservan, para un mismo artículo, una petición XHR de alta de dos unidades y otra de reducción de una, ambas con HTTP 200. La lectura de cesta posterior muestra cantidad 1. Las operaciones usan HTTP; no hay WebSocket.
-- **Errores intermedios.** En la misma captura aparecen dos intentos anteriores con HTTP 500, ajenos a la secuencia confirmada.
-- **Retirada observada.** Una captura previa, tomada en checkout, contiene una retirada de un artículo. En la recarga posterior ese ID ya no aparece. Brais confirmó que durante esa prueba no se añadió ningún otro artículo.
+- **403 en el servidor (dato histórico).** La búsqueda pública desde la CLI en el servidor devolvió HTTP 403. No se ha reintentado y no se atribuye ninguna causa. El resultado sigue valiendo solo para ese entorno y ese momento.
+- **Búsqueda pública por ID exacto desde Windows.** Con la prerelease de #18, la búsqueda por un ID conocido devolvió `found_on_first_page` y una ficha cuyo enlace y métricas coinciden con ese ID. Se comprobaron la identidad de la ficha, el precio mostrado y `available=true` en una búsqueda de invitado de primera página. Esa prueba no fija la tienda ni la zona.
+- **Lectura autenticada de la cesta desde Windows.** Con el complemento de #20, en una sesión que Brais abrió y verificó por SMS, el panel mostró las líneas, sus cantidades y el total que mostraba la página. El complemento lee solo lo visible en la pestaña, no hace peticiones y no guarda ni exporta nada. Las cookies se quedan en el navegador.
+- **Importes de líneas con cantidad mayor que 1.** El complemento los presenta como «importe mostrado», sin decir si es por unidad o por línea. Sigue sin saberse cuál de los dos es.
+- **Identidad entre ficha y cesta.** En las capturas, la ficha y la línea de cesta enlazan el mismo ID. El importe de la ficha coincide con el de la línea cuando la cantidad es 1.
+- **Cambios de cantidad en las capturas.** Para un mismo artículo, las capturas conservan un alta y una reducción con HTTP 200 seguidas de una lectura de cesta con cantidad 1. Hay además dos intentos anteriores con HTTP 500. Se observaron offline y nunca se reprodujeron.
+- **Retirada observada en checkout.** Una captura previa, tomada en checkout, muestra una retirada seguida de una recarga sin ese ID. El proyecto no usa esa ruta: nadie navega ni envía nada en checkout.
 
-La retirada se observó en checkout. Este documento no describe esa ruta ni su estructura, y el proyecto no la usará: ningún worker navega ni envía nada en checkout.
+## 3. Pendiente
 
-## 3. Aún desconocido
-
-- **Acceso del cliente.** Se desconoce si el cliente HTTP puede leer búsqueda, ficha o cesta desde algún entorno permitido. El 403 sigue sin causa conocida.
-- **Resolución por ID.** No se ha comprobado que una ficha se pueda resolver partiendo solo del ID, sin el nombre.
-- **Tienda y zona.** No hay una señal fiable que confirme qué tienda o zona aplica a un precio.
-- **Stock.** No hay ningún caso confirmado de falta de stock ni de producto retirado del catálogo.
-- **Retirada fuera de checkout.** No hay una retirada observada desde la cesta, fuera de checkout, seguida de una lectura que confirme que el ID desaparece.
-- **Prueba de principio a fin.** Falta una prueba autorizada y revertida, fuera de checkout, con lectura de la cesta antes y después y con validación de sesión al principio y al final.
-- **Sesión.** Se desconocen la duración de la sesión, las señales de expiración y si el login se puede completar desde el cliente.
-- **Respuestas ambiguas.** No se sabe qué estado deja en la cesta una escritura que responde HTTP 500 o que no responde.
+- **Precio y disponibilidad por zona.** Falta una señal verificable de qué tienda o zona aplica a un precio. La búsqueda de #18 es de invitado.
+- **Disponibilidad verificable.** No hay ningún caso confirmado de falta de stock ni de producto retirado del catálogo.
+- **Expiración real de la sesión.** No se conocen su duración ni cómo se manifiesta. El complemento distingue «sin sesión» de «cesta vacía», pero no se ha visto una sesión caducada real.
+- **Escritura reversible.** No se ha hecho ninguna alta ni retirada desde la cesta, fuera de checkout, con lectura antes y después en la misma sesión.
+- **Respuestas ambiguas.** No se sabe qué estado deja una escritura que falla o que no responde.
+- **Login directo desde el cliente (#19).** En pausa. Falta una vía de autenticación documentada (ver la sección 6).
+- **Acceso del cliente desde el servidor.** El 403 sigue sin explicar y no se ha vuelto a probar.
 
 ## 4. Decisión provisional
 
-1. **Compra por ID.** El agente prepara la compra con IDs de producto de Eroski y una cantidad por línea. La búsqueda por nombre solo sirve para proponer alternativas, y solo cuando la ausencia o la falta de stock del ID están confirmadas. Un fallo de acceso, de sesión o de verificación no es ausencia: la línea queda pendiente, sin alternativa.
-2. **Sin mutación sin aprobación y sesión verificadas.** Ninguna escritura en la cesta se activa sin un plan aprobado y una sesión verificada en ese momento. Si falta cualquiera de las dos, no se escribe.
-3. **Cliente HTTP en Go.** Se mantiene el enfoque del adaptador actual. No se adopta un navegador automatizado como vía de acceso. La comparación que pedía #1 entre ambos queda sin hacer porque el cliente no tiene acceso comprobado.
-4. **El 403 es un problema de acceso, no de implementación.** No se cambia de red, de user-agent ni de huella TLS, no se usa un navegador para obtener lo que el cliente no puede, y no se resuelven captchas. Mientras el cliente reciba 403, las funciones que dependen de Eroski se quedan sin implementar o fallan de forma visible.
-5. **H2 queda condicionado.** T5 (sesión) y T6 (cesta) no pasan a implementación con escritura real hasta que la prueba de la sección 5 se complete con éxito. T7 (plan y aprobación) puede avanzar en modo dry-run.
+1. **Compra por ID.** El agente prepara la compra con IDs de Eroski y una cantidad por línea. La búsqueda por nombre solo propone alternativas, y solo cuando la ausencia o la falta de stock están confirmadas. Un fallo de acceso, de sesión o de verificación deja la línea pendiente, sin alternativa.
+2. **Lectura autenticada por el navegador.** La vía aprobada y comprobada es el complemento de solo lectura sobre la sesión que abre Brais. No sustituye al login ni lo da por resuelto.
+3. **Sin escritura automatizada.** Ninguna ruta de la CLI, el MCP o la extensión escribe en la cesta de Eroski. Para activar una hacen falta los controles comunes de #3 (en revisión) y el plan con aprobación y total de #8. Las dos cosas tienen que estar fusionadas y probadas. Una prueba humana superada (sección 5) es necesaria, pero no basta.
+4. **El 403 es un problema de acceso.** No se cambia de red, de user-agent ni de huella TLS, y no se resuelven captchas. Un 403, un 429, un captcha o una sesión caducada detienen la operación.
+5. **H2 queda condicionado.** T7 (#8) puede avanzar en dry-run. T5 y T6 no pasan a escritura real hasta que se cumplan el punto 3 y la sección 5.
 
-## 5. Prueba futura mínima (no ejecutada)
+## 5. Prueba futura de una unidad (no ejecutada)
 
-Esta secuencia es la que cerraría el segundo criterio de #1. No se ha ejecutado. Requiere que Brais reactive la validación en vivo y autorice por escrito en #1 una sesión concreta.
+Esta prueba cerraría el segundo criterio de #1. No se ha ejecutado ni está autorizada todavía.
 
-**Condiciones previas**
+**Qué es y qué no es.** Es una prueba humana: Brais hace el alta y la retirada con los controles normales de la web, en la página de cesta o en la ficha, nunca en checkout. El complemento de #20 solo lee antes y después. No habilita ninguna ruta de escritura en la extensión, la CLI ni el MCP. Este documento no describe peticiones ni da instrucciones para enviarlas o reproducirlas.
 
-- Autorización explícita de Brais para esa sesión, con el ID del artículo de prueba elegido por él. El artículo no debe estar ya en la cesta.
-- Acceso del cliente comprobado sin sortear controles. Si hay 403, captcha o error de sesión, la prueba no empieza.
-- Ritmo de una petición por segundo como máximo y un presupuesto de unas diez peticiones en total.
-- Fuera de checkout en todo momento.
-- Todo en una única sesión. Una reversión hecha en otra sesión no cuenta como prueba válida.
+### 5.1 Requisitos previos
 
-**Secuencia**
+- Un artículo elegido por Brais, de una sola unidad, que **no** esté en la cesta al empezar.
+- Un techo en EUR para ese artículo, fijado por Brais.
+- Aprobación explícita de Brais en #1 sobre el plan concreto de la sección 5.3, ya relleno. Aprobar la idea general no basta.
+- Una sola sesión abierta por Brais con su login normal. La prueba empieza y termina en ella.
+- Fuera de checkout en todo momento. Sin pedidos, pagos, franjas u horarios de entrega, cupones ni cambios en pedidos.
+- Ninguna mutación se repite. Si una acción no se puede verificar, no se repite.
 
-1. Validar la sesión con una lectura autenticada.
-2. Leer la cesta y guardar el estado inicial: pares (ID, cantidad) y total.
-3. Resolver el producto partiendo solo del ID, sin nombre ni enlace previo. Comprobar que la respuesta corresponde a ese ID y verificar la tienda o zona aplicable, el precio de esa zona y la disponibilidad.
-4. Añadir una unidad del ID de prueba.
-5. Leer la cesta: el ID aparece con cantidad 1 y el resto de líneas no cambia.
-6. Retirar esa unidad desde la cesta, fuera de checkout.
-7. Leer la cesta: el estado coincide con el inicial.
-8. Validar de nuevo la sesión.
+### 5.2 Secuencia
 
-El alta del paso 4 solo se envía si los pasos 1 a 3 se han verificado por completo. Si falla o queda sin verificar cualquiera de ellos (sesión, cesta inicial, resolución por ID, zona, precio o disponibilidad), la prueba se detiene antes de escribir y la prueba de escritura queda pendiente. No se usa la búsqueda por nombre ni otro enlace para completar la resolución.
+| Paso | Acción | Comprobación | Si falla |
+|---|---|---|---|
+| 1 | Brais abre la cesta y lee con el complemento. | Estado «cesta con líneas» o «cesta vacía». Se anota el estado inicial: número de líneas, pares (ID, cantidad) y total. | «Sin sesión», «vista parcial», «forma inesperada» o captcha: se para antes de escribir. |
+| 2 | Confirmación de sesión. | La lectura del paso 1 muestra la sesión de Brais. El artículo de prueba no aparece en la cesta. | Si el artículo ya está, se para: hay que elegir otro. |
+| 3 | Brais abre la ficha del artículo. | ID de la ficha igual al del plan. Tienda o zona visible y coherente con la sesión. Un solo precio, igual o inferior al techo. Disponible para añadir. | Cualquier dato que no se pueda verificar: se para antes de escribir y la prueba queda pendiente. |
+| 4 | Brais añade **una** unidad, una sola vez. | — | Si la web muestra un error o no responde, no se repite. Se pasa al paso 5. |
+| 5 | Lectura con el complemento. | El ID de prueba aparece con cantidad 1. El resto de líneas y cantidades coincide con el estado inicial. El total ha subido en el precio de la ficha. | Si el resultado no es exactamente ese, el estado queda incierto: se anota y se para. |
+| 6 | Brais retira esa unidad desde la cesta, una sola vez. | — | Si la web muestra un error o no responde, no se repite. Se pasa al paso 7. |
+| 7 | Lectura con el complemento. | Número de líneas, pares (ID, cantidad) y total iguales a los del paso 1. | Si no coinciden, el estado queda incierto: se anota y se para. |
+| 8 | Confirmación de sesión. | La misma sesión sigue activa. | Si ha caducado y el paso 7 ya coincidía, la prueba vale. Se anota la caducidad como dato de expiración. |
 
-**Paradas de acceso: 403 o captcha**
+El paso 4 solo se hace si los pasos 1 a 3 se han verificado por completo.
 
-- Si cualquier respuesta es un 403 o un captcha, la prueba se detiene en esa respuesta. No se envía ninguna otra petición, ni siquiera una lectura de la cesta, y no hay reintentos.
-- Si ocurre antes del paso 4, no se ha escrito nada y la prueba queda pendiente.
-- Si ocurre después de enviar el alta o la retirada, el estado de la cesta queda incierto. Se registra así y se avisa al operador. El agente no intenta recuperar nada.
+### 5.3 Formato del plan de aprobación
 
-**Expiración de la sesión**
+Sigue la idea de la skill `grocery-shop`: un plan con el total calculado, aprobación explícita antes de tocar la cesta, un techo por línea y lectura de la cesta real al terminar. Hay dos diferencias. Aquí la escritura es humana y la prueba termina con la cesta igual que al principio. La skill no sirve para Eroski: hoy la tienda no tiene la capacidad `cart` en la CLI.
 
-- Si la sesión caduca, la prueba se detiene. No se inicia otra sesión para continuarla ni para revertirla dentro de la prueba.
-- Si la sesión caduca antes del paso 4, la prueba queda pendiente.
-- Si caduca después de enviar una escritura que pudo aplicarse, y no se puede comparar la cesta con el estado inicial en esa misma sesión, el estado queda incierto. Se registra así, se detiene la prueba y se avisa al operador. Lo que se haga después lo decide el operador y no forma parte de esta prueba.
+```text
+Plan de prueba T0 · una unidad · Eroski
+Issue: #1
+Operador: Brais (ejecuta el alta y la retirada en la web)
+Sesión: abierta por Brais el <fecha y hora>, verificada por SMS
+Artículo: ID <id>, elegido por Brais, no presente en la cesta inicial
+Ficha: tienda o zona <visible: sí/no>, precio <importe> EUR, disponible <sí/no>
+Techo: <importe> EUR por la unidad
+Cambio previsto: +1 unidad de <id>; después −1 unidad de <id>
+Estado final esperado: idéntico al inicial (líneas, pares ID-cantidad, total)
+Fuera de alcance: checkout, pedidos, pagos, franjas de entrega, cupones, reintentos
+Aprobación: "Apruebo este plan" + fecha, escrita por Brais en #1
+```
 
-**Fallos verificables sin bloqueo**
+La aprobación vale solo para ese plan y esa sesión. Un cambio de artículo, de precio, de techo o de cesta inicial la invalida y obliga a pedir otra.
 
-Son respuestas inesperadas, como un HTTP 500 o una respuesta que no se puede interpretar, con la sesión aún válida y sin 403 ni captcha.
+### 5.4 Paradas
 
-- Antes del paso 4: la prueba se detiene y queda pendiente. No hay nada que revertir.
-- Después de una escritura: se lee la cesta una vez en la misma sesión antes de hacer nada más. Nunca se repite una escritura sin esa lectura; los HTTP 500 vistos en las capturas hacen obligatoria esta regla.
-- Si esa lectura muestra el ID de prueba en la cesta, solo se permite la retirada planificada del paso 6, una vez, seguida de la lectura del paso 7. No hay reintentos ni recuperación automática.
-- Si la lectura falla, o la retirada no deja la cesta igual que al inicio, el estado queda incierto: se registra, se detiene la prueba y se avisa al operador.
+- **403, 429, captcha o bloqueo.** Se para en ese momento. No se repite nada y no se abre otra sesión para continuar.
+- **Caducidad de la sesión antes del paso 4.** No se ha escrito nada. La prueba queda pendiente.
+- **Caducidad u otra parada después del paso 4.** Si no se puede leer la cesta en la misma sesión, el estado queda **incierto**. Se anota así y se para. Lo que se haga después lo decide Brais fuera de esta prueba.
+- **Estado incierto.** Una prueba que termina en estado incierto no está superada. No se deduce de ella que la escritura funcione.
 
-**Informe en #1**
+### 5.5 Informe en #1
 
-Solo códigos de estado, el ID de prueba, el paso en que terminó la prueba, el resultado (completada, pendiente o estado incierto), si la cesta final coincide con la inicial y el número de líneas. Sin contenido de la cesta, sin nombres de productos de Brais y sin datos personales.
+Solo: paso en que terminó, resultado (superada, pendiente o estado incierto), si el estado final coincide con el inicial, número de líneas antes y después, y la parada si la hubo. Sin nombres de producto, sin IDs ni importes de la cesta y sin datos personales. El ID de prueba puede aparecer si Brais lo autoriza en el plan.
+
+### 5.6 Simulación sin cuenta
+
+Todo esto se puede preparar sin Eroski y sin la cuenta:
+
+- Rellenar el plan de la sección 5.3 con un ID y un precio ficticios y repasar la secuencia y las paradas.
+- Ensayar las lecturas del complemento con las fixtures sintéticas de `browser/test/testdata/`: cesta con líneas, vacía, parcial y captcha (`make js-check`; con Chromium, `make js-browser-test`).
+- Comprobar con `grocery --store eroski plan <id>` que la previsualización deja la línea pendiente y no escribe nada.
+- Preparar la comparación entre el estado inicial y el final con dos lecturas sintéticas, una igual y otra con una línea de más.
+
+### 5.7 Decisiones pendientes de Brais para la prueba real
+
+1. Reactivar la validación en vivo para esta prueba.
+2. Elegir el artículo: el ID de una sola unidad, fuera de la cesta.
+3. Fijar el techo en EUR.
+4. Confirmar que hará él el alta y la retirada en la web.
+5. Escribir en #1 la aprobación del plan relleno.
 
 ## 6. Sesión y expiración
 
-Opciones legítimas, por orden de preferencia:
-
-1. **Login con las credenciales de Brais** leídas con `sudo -n -u deployer eroski-credenciales`. Es el diseño objetivo de T5. Depende de que el cliente tenga acceso.
-2. **Cookies de una sesión iniciada por Brais** (`sudo -n -u deployer eroski-cookies`). Sirven para T0 y T5 como entrada temporal. Pueden caducar en cualquier momento y no sustituyen al login. No dan acceso a un cliente que recibe 403.
-
-Límites que se aplican en ambos casos:
-
-- Las cookies se guardan fuera del repositorio con permisos 0600 y nunca aparecen en argumentos, logs, prompts, commits, PRs ni salidas de test.
-- La sesión se verifica justo antes de cada escritura. Una sesión caducada detiene la operación y pide login; no se reintenta en silencio.
-- La duración de la sesión es desconocida. El diseño no puede depender de ella.
-- El logout borra el estado local.
+- **Vía del navegador (aprobada para lectura).** Brais inicia sesión en su navegador con su login normal y el SMS. El complemento lee la pestaña. Las cookies no salen del navegador.
+- **Login directo desde el cliente (#19, en pausa).** El borrador queda bloqueado por campos derivados que no se reproducen. Hace falta una vía de autenticación documentada o una decisión de alcance explícita. No se busca otra vía.
+- **Cookies de `eroski-cookies`.** AGENTS.md las mantiene como entrada temporal para T0 y T5. Esta entrega no las usa. Pueden caducar en cualquier momento y no sustituyen al login.
+- **Reglas comunes.** Los secretos y las cookies nunca aparecen en argumentos, logs, prompts, commits, PRs ni salidas de test. La sesión se verifica justo antes de cualquier escritura. Si ha caducado, la operación se detiene y no se reintenta en silencio.
+- **Expiración.** Sigue sin saberse cuánto dura la sesión ni cómo se detecta en la práctica. El diseño no puede depender de una duración concreta.
 
 ## 7. Diseño de H2
 
-- **T5, sesión.** Una comprobación de sesión explícita que se use antes de cada lectura autenticada y de cada escritura. Expiración detectada y visible.
-- **T6, cesta.** Lectura de la cesta como fuente de verdad. Cada escritura sigue el ciclo leer, calcular la diferencia frente a la cantidad objetivo, escribir y leer de nuevo. Como las operaciones observadas suman o restan unidades, un reintento a ciegas puede duplicar: ante un error o una respuesta ambigua se lee la cesta antes de decidir. Sin vaciado indiscriminado. Nada pasa por checkout.
-- **T7, plan.** El plan contiene tienda, ID, nombre, formato, cantidad, precio y total, y queda ligado al estado de la cesta y a los precios leídos. Un cambio de precio o de cesta invalida la aprobación. El dry-run no muta nada. Las alternativas solo aparecen ante ausencia o falta de stock confirmadas y requieren aprobación propia.
-- **Controles comunes.** Se apoyan en la capa de escritura defensiva de T2 (#3). El MCP no escribe sin aprobación ligada a un plan.
+- **T5, sesión.** Una comprobación explícita antes de cada lectura autenticada y de cada escritura, con la expiración detectada y visible.
+- **T6, cesta.** La lectura es la fuente de verdad. Cada escritura sigue el ciclo leer, calcular la diferencia, escribir y volver a leer. Ante un error o una respuesta ambigua se lee la cesta antes de decidir y no se repite a ciegas. Sin vaciado indiscriminado. Nada pasa por checkout.
+- **T7, plan (#8).** El plan contiene tienda, ID, nombre, formato, cantidad, precio y total, y queda ligado a la cesta y a los precios leídos. Un cambio de precio o de cesta invalida la aprobación. El dry-run no escribe.
+- **Controles comunes (#3).** Un precio que no se puede verificar, una sesión no válida o un plan sin aprobar bloquean la escritura. El MCP no escribe sin un plan aprobado.
 
 ## 8. Estimación condicionada de H2
 
-El brief estimaba el MVP en 4–6 jornadas si T0 confirmaba un flujo sencillo. Esa condición no se cumple todavía. Las cifras siguientes son orientativas y dependen del resultado de la sección 5.
+Son cifras orientativas, sin fecha comprometida. Dependen de la prueba de la sección 5 y de #3 y #8.
 
 | Escenario | Condición | H2 (T5–T8) |
 |---|---|---|
-| A | El cliente tiene acceso, el login funciona y la prueba revertida pasa. | 5–7 jornadas |
-| B | El cliente tiene acceso y la prueba pasa, pero el login no se puede completar desde el cliente y hay que depender de cookies importadas. | 7–10 jornadas |
-| C | El cliente sigue recibiendo 403. | Sin escritura. Solo plan y aprobación en dry-run: 2–3 jornadas. T5 y T6 bloqueados. |
+| A | La prueba de la sección 5 pasa, se cierran #3 y #8 y aparece una vía de login documentada. | 5–7 jornadas |
+| B | La prueba pasa y se cierran #3 y #8, pero la sesión depende del navegador de Brais. | 7–10 jornadas |
+| C | La prueba no se hace, no pasa o termina en estado incierto. | Sin escritura. Plan y aprobación en dry-run más lectura por navegador: 2–3 jornadas. |
 
-En todos los escenarios, el riesgo principal sigue siendo el acceso. Los cambios de HTML y el estado de los formularios de Eroski añaden riesgo de mantenimiento.
+El riesgo principal pasa del acceso a la lectura (cubierto por el navegador) a la zona, la expiración y la escritura. Los cambios de HTML de Eroski añaden riesgo de mantenimiento.
 
 ## 9. Qué falta para cerrar T0
 
-- [ ] Evidencia reproducible del cliente, no del navegador, de búsqueda con precios de la zona y de lectura de la cesta.
-- [ ] Resolución de un producto partiendo solo de su ID, con la tienda o zona, el precio y la disponibilidad aplicables verificados antes de cualquier alta.
-- [ ] La prueba de la sección 5, autorizada, ejecutada en una única sesión y revertida en esa misma sesión, con la cesta final igual a la inicial. Si no se verifica un requisito previo, la prueba de escritura sigue pendiente; un estado incierto no cuenta como prueba superada.
-- [ ] Este documento actualizado con la duración real de la sesión, la señal de tienda y zona, el comportamiento ante falta de stock y la estimación definitiva de H2.
+- [x] Lectura autenticada de la cesta en el equipo de Brais, por la vía del navegador.
+- [x] Búsqueda pública por ID exacto desde la CLI en Windows.
+- [ ] Precio y disponibilidad con tienda o zona verificables.
+- [ ] La prueba de la sección 5: aprobada, hecha en una sola sesión y con la cesta final igual a la inicial. Un estado incierto no cuenta como superada.
+- [ ] Expiración de sesión observada y documentada.
+- [ ] Este documento actualizado con esos resultados y la estimación definitiva de H2.
