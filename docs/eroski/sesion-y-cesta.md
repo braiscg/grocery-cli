@@ -4,9 +4,44 @@ Fecha: 21/12/2026. Issues: #6 (sesión) y #7 (cesta, solo lectura). Relacionado:
 
 ## Estado
 
-Esta entrega no cambia la CLI ni el MCP. Para Eroski, `login`, `logout` y `cart` siguen respondiendo que la tienda no tiene cesta. Hoy no hay ninguna forma legítima de crear una sesión: el protocolo de login no se ha observado y la CLI no importa cookies del navegador. Por eso no se guarda ninguna sesión en disco, no se renuevan cookies y no se anuncia ninguna capacidad de cesta.
+Esta entrega no cambia la CLI ni el MCP. Con la versión actual, para Eroski:
 
-Lo que añade es el núcleo interno de lectura y clasificación de la cesta en `internal/eroski/cart.go`. Solo lo ejercitan tests con transporte local y fixtures sintéticas. Se conectará a la CLI cuando exista un login comprobado.
+| Orden | Respuesta |
+|---|---|
+| `grocery --store eroski login` | `error: store "eroski" has no cart — it's read-only (search/compare only)`, código 1 |
+| `grocery --store eroski cart get` | El mismo error, código 1 |
+| `grocery --store eroski logout` | `unknown command "logout"` seguido de la ayuda, código 2. La orden `logout` no existe en la CLI. |
+
+La entrega añade dos núcleos internos que solo ejercitan tests con transporte local y fixtures sintéticas:
+
+- `internal/eroski/cart.go`: lectura y clasificación de la cesta.
+- `internal/eroski/login.go` y `session.go`: los dos primeros pasos observados del login y la sesión en memoria.
+
+Ninguna orden envía credenciales ni provoca un SMS. No se guarda nada en disco y no se anuncia ninguna capacidad de cesta. Logout y persistencia quedan fuera de este incremento.
+
+## Login: lo observado
+
+Brais describió, solo con su estructura, un inicio de sesión desde cero hecho en su navegador:
+
+1. `GET https://supermercado.eroski.es/es/login/` responde 200 con un formulario `POST` a `https://areacliente.eroski.es/areacliente/es/nlrAuth/form`. Campos: `email`, `password` y los ocultos `fromApp`, `fromUrl`, `idFB`, `idGL` y `flagRecuerdame`.
+2. Ese POST responde 200 con la pantalla de doble verificación. Tiene un campo visible `smsCode` y los ocultos de estado `returnToUrl`, `fromApp` (dos veces), `forceTEC`, `wtEid`, `wtT`, `email`, `clave1`, `recuerdame`, `relogin` y `tipoDobleVerificacion`.
+3. El formulario del SMS se envía por JavaScript. No se conocen la petición de confirmación, su contenido efectivo ni lo que ocurre después.
+
+## Login: qué hace el núcleo
+
+- **Cada petición es un salto** por el control común de una petición por segundo. Solo va a `supermercado.eroski.es` o `areacliente.eroski.es`, por HTTPS, sin puerto ni usuario en la URL. Una petición a otro host se rechaza sin enviarse.
+- **Redirecciones:** nunca se siguen. Una redirección a otro host o por HTTP es un error, y su destino no aparece en el diagnóstico.
+- **Bloqueos:** 403, 429 o captcha detienen el proceso, sin reintentos y sin más peticiones a Eroski, tampoco de cesta.
+- **Formulario inicial:** se elige el único formulario `POST` cuya acción resuelta sea exactamente la URL observada, sin parámetros. Debe tener exactamente los controles observados: `email`, `password` de tipo contraseña y una vez cada oculto. Cualquier campo de más, como un token o un captcha, otra codificación, otra acción o dos formularios candidatos son error de marcado.
+- **Petición de credenciales:** el `POST` lleva los ocultos tal como llegaron, más `email` y `password`, con `application/x-www-form-urlencoded`. Sin correo o contraseña no se envía nada.
+- **Pantalla de SMS:** debe haber un único formulario con un `smsCode` visible y no inerte, y exactamente los ocultos observados, con `fromApp` dos veces. El estado se guarda en memoria para el paso siguiente. Su representación como texto nunca muestra valores, porque incluye el correo y `clave1`.
+- **Cualquier otra respuesta al POST** (otra redirección, el formulario de nuevo o un error HTTP) da un diagnóstico fijo, sin cuerpo ni destino.
+- **Confirmación del SMS:** no existe. La función de confirmar responde que el paso no se conoce y no envía nada.
+- **Cookies:** se guardan solo en memoria, por host. Cada cookie se devuelve solo al host que la fijó, por HTTPS. `Domain` no amplía ese ámbito.
+
+## Primera prueba en Windows (propuesta, no implementada)
+
+Para no persistir secretos durante la prueba, la primera versión ejecutable sería una única orden que autentica y lee la cesta en el mismo proceso, con la sesión en memoria. Al terminar, la sesión desaparece. La orden pediría por teclado, sin eco, el correo y la contraseña, y después el código SMS que Eroski envía de la forma habitual. Nunca los tomaría de argumentos, variables de entorno ni ficheros. Solo se expondrá cuando se conozca el paso 3. Hasta entonces, cualquier orden que envíe la contraseña provocaría un SMS sin poder completar el acceso.
 
 ## Qué hace el núcleo
 
@@ -33,37 +68,40 @@ Hace un único GET a `/es/mycart/?basketType=ALI` por el control común de una p
 
 ## Qué falta para el login
 
-La revisión offline de las capturas depuradas solo encontró redirecciones GET de una sesión ya iniciada en el IdP. No hay formulario de login, ni la petición que envía las credenciales, ni atributos de cookies.
-
-Lo que se pide a Brais es **solo una transcripción estructural escrita por él en su equipo**, en texto, con este formato:
+Falta el paso 3. Brais ya tiene la petición de completar la verificación en su navegador de la forma normal. Debe aportar **solo una transcripción estructural escrita por él**, en texto:
 
 ```text
-1. GET  areacliente.eroski.es /areacliente/es/<ruta>   -> 200 (formulario)
-   formulario: método=<POST|GET>  acción=<host> <ruta sin parámetros>
-   campos: <nombre> (<tipo>), <nombre> (<tipo>), ...   ¿token oculto? sí/no  ¿captcha? sí/no
-2. POST <host> <ruta sin parámetros>  Content-Type=<tipo>  campos: <nombres>   -> <código>
-3. <método> <host> <ruta sin parámetros>   -> <código>
-   ...
-cookies fijadas: <host>: <nombre> Domain=<...> Path=<...> Secure=<sí/no> HttpOnly=<sí/no> caducidad=<sesión|Max-Age|Expires>
+3. <método> <host> <ruta estática sin parámetros>  Content-Type=<tipo>
+   campos enviados: <nombres>   (¿van smsCode y los ocultos de la pantalla? ¿cuáles?)
+   -> <código>
+4. <método> <host> <ruta estática>   -> <código>
+   ...hasta volver a supermercado.eroski.es con la sesión iniciada
+cookies fijadas en cada paso: <host>: <nombre> Path=<...> Secure=<sí/no> HttpOnly=<sí/no> caducidad=<sesión|Max-Age|Expires>
 ```
 
 Reglas de la transcripción:
 
-- Métodos, hosts y rutas fijas. Sin parámetros de consulta ni fragmentos, y sin tramos de ruta que cambien por sesión, como `;jsessionid=`.
+- Métodos, hosts y rutas estáticas. Sin parámetros de consulta ni fragmentos, y sin tramos de ruta que cambien por sesión, como `;jsessionid=`.
 - Nombres de campos y atributos de cookies, nunca sus valores.
 - No enviar HAR, capturas de pantalla, cabeceras copiadas, URLs completas ni adjuntos.
-- No incluir usuario, contraseña, cookies, tokens, tickets, nombre, dirección ni contenido de la cesta.
+- No incluir usuario, contraseña, código SMS, cookies, tokens, tickets, nombre, dirección ni contenido de la cesta.
 
-También ayudarían, con el mismo formato: qué responde `GET /es/mycart/?basketType=ALI` sin sesión y con sesión caducada (solo código y host y ruta de destino), si existe una ruta de cierre de sesión que no sea el enlace de la cabecera, cómo se ve la cesta vacía (solo nombres de clases) y si, con cantidad mayor que 1, el importe de la línea es por unidad o por línea.
+También ayudarían, con el mismo formato:
+
+- Qué responde la confirmación ante un código erróneo: solo el código HTTP y si vuelve a la misma pantalla.
+- Qué responde `GET /es/mycart/?basketType=ALI` sin sesión y con sesión caducada: solo el código y el host y la ruta de destino.
+- Cómo se ve la cesta vacía: solo nombres de clases.
+- Si, con cantidad mayor que 1, el importe de la línea es por unidad o por línea.
 
 ## Pendiente antes de conectar la CLI
 
-- Login con la entrada oculta de la contraseña, conforme a la transcripción.
-- Almacenamiento de la sesión con privacidad verificable en Windows y en Unix, incluido el directorio. Hoy no hay ninguno.
+- Paso 3 del login y la orden única de autenticar y leer la cesta en el mismo proceso, con entrada oculta por teclado y SMS manual.
+- Después de la primera prueba, y fuera de este incremento: almacenamiento de la sesión con privacidad verificable en Windows y en Unix, incluido el directorio. Hoy no hay ninguno.
 - Coordinar la lectura y el cierre de sesión entre procesos, para que una lectura en curso no vuelva a escribir cookies tras un `logout`.
 - `logout` que borre el estado y, si se observa la ruta, revoque la sesión en el servidor.
 
 ## Límites de la validación
 
-- Ninguna petición ha ido a Eroski ni al IdP, y no se ha usado ninguna credencial.
+- Ninguna petición ha ido a Eroski ni al IdP, y no se ha usado ninguna credencial ni código.
+- El login se basa en una descripción estructural de Brais, no en páginas reales. Las fixtures de login son sintéticas y solo reproducen los nombres de campos descritos.
 - La estructura de la cesta sale de una sola captura con dos líneas de cantidad 1. No se han observado la cesta vacía, las cantidades mayores que 1, los productos a peso, la paginación de líneas ni una sesión caducada real.

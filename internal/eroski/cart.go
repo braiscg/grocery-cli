@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -13,28 +12,23 @@ import (
 	"strings"
 
 	xhtml "golang.org/x/net/html"
-
-	"github.com/jgalea/grocery-cli/internal/store"
 )
 
 // Cart reading core (issues #6 and #7, read only, not wired to the CLI).
 //
 // The page and its markup come from an offline review of one signed-in cart
 // capture: GET /es/mycart/?basketType=ALI answers 200 with server-rendered
-// HTML. There is no way yet to create a session (the login protocol was never
-// observed and browser cookies are not imported), so nothing here is exposed
-// as a store.Carter, nothing is saved to disk and no cart write exists. The
-// core is exercised only by tests with local doubles.
+// HTML. Login is not complete yet (login.go stops at the SMS screen), so
+// nothing here is exposed as a store.Carter, nothing is saved to disk and no
+// cart write exists. The core is exercised only by tests with local doubles.
 //
-// Diagnostics are fixed strings plus, at most, a status code: no URL, no
-// Location, no body and no transport error text, any of which could carry a
-// session identifier or an SSO ticket.
+// The request goes through hop (session.go): fixed diagnostics, no redirect
+// followed, cookies only in memory.
 
 const cartURL = "https://" + host + "/es/mycart/?basketType=ALI"
 
 const (
 	logoutPath     = "/areacliente/es/logout"
-	ssoHost        = "areacliente.eroski.es"
 	loginCheck     = "login-check"
 	cartZoneID     = "basketTotalPriceZone"
 	cartLinesCount = "shopping-carts-lines"
@@ -54,20 +48,7 @@ var (
 	// errSessionUnconfirmed: the page answered without the signed-in header's
 	// logout link, so it is neither a cart nor an empty cart.
 	errSessionUnconfirmed = errors.New("eroski cart: the page does not show a signed-in session; the cart was not read")
-	errCartTransport      = errors.New("eroski cart: the request failed before an answer was read")
-	errCartRead           = errors.New("eroski cart: the answer could not be read completely")
-	errCartBlocked        = fmt.Errorf("%w: eroski refused the cart request or answered with a captcha", store.ErrBlocked)
 )
-
-// cartStatusError is any other non-2xx answer. Only the status is kept.
-type cartStatusError struct{ Status int }
-
-func (e *cartStatusError) Error() string {
-	if e.Status >= 300 && e.Status < 400 {
-		return fmt.Sprintf("eroski cart: unexpected redirect (http %d)", e.Status)
-	}
-	return fmt.Sprintf("eroski cart: http %d", e.Status)
-}
 
 // cartLine is one line as the page shows it. UnitPrice is set only when the
 // quantity is 1: the capture only had such lines, where the amount shown is
@@ -89,81 +70,34 @@ type cartSnapshot struct {
 	Total float64
 }
 
-// shopSession is the in-memory cookie set for the shop host. It is only ever
-// sent to supermercado.eroski.es over HTTPS.
-type shopSession struct{ cookies []*http.Cookie }
-
-func (s *shopSession) attach(req *http.Request) {
-	if req.URL.Scheme != "https" || req.URL.Hostname() != host {
-		return
-	}
-	for _, ck := range s.cookies {
-		req.AddCookie(&http.Cookie{Name: ck.Name, Value: ck.Value})
-	}
-}
-
 // readCart reads the cart once with s. It succeeds only when the page shows
 // the signed-in header's logout link and the line count Eroski prints matches
 // the lines on the page.
-func (c *Client) readCart(s *shopSession) (*cartSnapshot, error) {
-	if s == nil || len(s.cookies) == 0 {
+func (c *Client) readCart(s *memSession) (*cartSnapshot, error) {
+	if !s.has(host) {
 		return nil, errSessionExpired
-	}
-	body, err := c.fetchCart(s)
-	if err != nil {
-		return nil, err
-	}
-	return parseCart(body)
-}
-
-// fetchCart GETs the cart through the shared gate without following redirects
-// and classifies the answer with fixed diagnostics.
-func (c *Client) fetchCart(s *shopSession) ([]byte, error) {
-	if err := c.gate.wait(); err != nil {
-		return nil, err
 	}
 	req, err := http.NewRequest(http.MethodGet, cartURL, nil)
 	if err != nil {
-		return nil, errCartTransport
+		return nil, errHopTransport
 	}
-	req.Header.Set("Accept", "text/html,application/xhtml+xml")
-	req.Header.Set("Accept-Language", "es-ES,es;q=0.9")
-	req.Header.Set("User-Agent", userAgent)
-	s.attach(req)
-	// The client's error can quote the Location header (net/http parses it
-	// before CheckRedirect), so it is never passed on.
-	resp, err := c.http.Do(req)
+	res, err := c.hop(s, req)
 	if err != nil {
-		return nil, errCartTransport
+		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
-		return nil, c.gate.block(errCartBlocked)
-	}
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if isChallenge(body) {
-		return nil, c.gate.block(errCartBlocked)
-	}
-	if readErr != nil {
-		return nil, errCartRead
-	}
-	if resp.StatusCode >= 300 && resp.StatusCode < 400 && isLoginRedirect(req.URL, resp.Header.Get("Location")) {
+	if res.Location != nil && isLoginRedirect(res.Location) {
 		return nil, errSessionExpired
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &cartStatusError{Status: resp.StatusCode}
+	if res.Status != http.StatusOK {
+		return nil, &statusError{Status: res.Status}
 	}
-	return body, nil
+	return parseCart(res.Body)
 }
 
 // isLoginRedirect reports a redirect to the SSO login or to the shop's login
 // entry, where the observed signed-in flow sends a request without a shop
 // session. The target is only inspected, never reported.
-func isLoginRedirect(base *url.URL, loc string) bool {
-	u, err := base.Parse(loc)
-	if err != nil {
-		return false
-	}
+func isLoginRedirect(u *url.URL) bool {
 	return (u.Hostname() == ssoHost && strings.HasPrefix(u.Path, "/areacliente/es/nlrLogin")) ||
 		(u.Hostname() == host && strings.HasPrefix(u.Path, "/es/login/"))
 }

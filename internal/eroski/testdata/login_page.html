@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Acceso (sintético)</title></head>
+<body>
+<header><form method="post" action="/es/login.menulayout.searchbar.searchform" id="searchForm"><input type="text" name="searchTerm"></form></header>
+<main>
+  <form method="post" action="https://areacliente.eroski.es/areacliente/es/nlrAuth/form" id="loginForm">
+    <input type="hidden" name="fromApp" value="app-ficticia">
+    <input type="hidden" name="fromUrl" value="https://supermercado.eroski.es/es/ficticio/">
+    <input type="hidden" name="idFB" value="">
+    <input type="hidden" name="idGL" value="">
+    <input type="hidden" name="flagRecuerdame" value="false">
+    <label>Email <input type="email" name="email"></label>
+    <label>Contraseña <input type="password" name="password"></label>
+    <button type="submit">Entrar</button>
+  </form>
+</main>
+</body>
+</html>

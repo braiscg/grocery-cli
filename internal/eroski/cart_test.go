@@ -2,6 +2,7 @@ package eroski
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,8 +14,11 @@ import (
 // shopSecret is a fake cookie value. No diagnostic may ever contain it.
 const shopSecret = "shop-cookie-value-ficticio"
 
-func testSession() *shopSession {
-	return &shopSession{cookies: []*http.Cookie{{Name: "JSESSIONID", Value: shopSecret}}}
+func testSession() *memSession {
+	s := newMemSession()
+	s.cookies[host] = []*http.Cookie{{Name: "JSESSIONID", Value: shopSecret}}
+	s.cookies[ssoHost] = []*http.Cookie{{Name: "SSO", Value: "sso-value-ficticio"}}
+	return s
 }
 
 func readWith(t *testing.T, routes ...route) (*cartSnapshot, *fakeEroski, error) {
@@ -258,7 +262,7 @@ func TestStrictNumbers(t *testing.T) {
 func TestReadCartWithoutCookiesMakesNoRequest(t *testing.T) {
 	f := newFake(t)
 	c := f.client()
-	for _, s := range []*shopSession{nil, {}} {
+	for _, s := range []*memSession{nil, newMemSession()} {
 		if _, err := c.readCart(s); !errors.Is(err, errSessionExpired) {
 			t.Fatalf("err = %v", err)
 		}
@@ -268,18 +272,25 @@ func TestReadCartWithoutCookiesMakesNoRequest(t *testing.T) {
 	}
 }
 
-// The cookies go only to the shop host, over HTTPS.
-func TestShopSessionScope(t *testing.T) {
-	for _, u := range []string{
-		"http://supermercado.eroski.es/es/mycart/",
-		"https://areacliente.eroski.es/areacliente/es/nlrLogin",
-		"https://supermercado.eroski.es.example.com/",
-	} {
+// Each cookie goes only to the host that set it, over HTTPS.
+func TestMemSessionScope(t *testing.T) {
+	want := map[string]string{
+		"https://supermercado.eroski.es/es/mycart/":             "JSESSIONID=" + shopSecret,
+		"https://areacliente.eroski.es/areacliente/es/nlrLogin": "SSO=sso-value-ficticio",
+		"http://supermercado.eroski.es/es/mycart/":              "",
+		"https://supermercado.eroski.es:8443/es/mycart/":        "",
+		"https://supermercado.eroski.es.example.com/":           "",
+		"https://eroski.es/":                                    "",
+	}
+	for u, w := range want {
 		req, _ := http.NewRequest(http.MethodGet, u, nil)
 		testSession().attach(req)
-		if req.Header.Get("Cookie") != "" {
-			t.Errorf("cookie sent to %s", u)
+		if got := req.Header.Get("Cookie"); got != w {
+			t.Errorf("%s: Cookie = %q, want %q", u, got, w)
 		}
+	}
+	if s := fmt.Sprintf("%v %+v %#v", testSession(), testSession(), testSession()); strings.Contains(s, shopSecret) {
+		t.Fatalf("session formatting shows a cookie value: %s", s)
 	}
 }
 
