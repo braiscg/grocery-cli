@@ -1,6 +1,7 @@
 // Comprobaciones de la extensión sin navegador ni dependencias: forma del
 // manifiesto, ficheros permitidos, sintaxis, APIs prohibidas y la
-// comprobación de la dirección de la cesta. Uso: node browser/test/check.mjs
+// comprobación de las direcciones de la cesta y de la ficha. Uso:
+// node browser/test/check.mjs
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -20,7 +21,7 @@ function prueba(nombre, fn) {
   }
 }
 
-const JS = ["cesta-url.js", "exportar.js", "popup.js", "reader.js"];
+const JS = ["cesta-url.js", "exportar.js", "ficha-url.js", "ficha.js", "popup.js", "reader.js", "sesion.js"];
 
 prueba("solo los ficheros previstos", () => {
   assert.deepEqual(readdirSync(dir).sort(), [
@@ -28,11 +29,14 @@ prueba("solo los ficheros previstos", () => {
     "LICENSE",
     "cesta-url.js",
     "exportar.js",
+    "ficha-url.js",
+    "ficha.js",
     "manifest.json",
     "popup.css",
     "popup.html",
     "popup.js",
     "reader.js",
+    "sesion.js",
   ]);
 });
 
@@ -66,7 +70,7 @@ prueba("popup.html sin scripts ni estilos en línea", () => {
   const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
   assert.deepEqual(
     scripts.map((s) => s[1].trim()),
-    ['src="cesta-url.js"', 'src="exportar.js"', 'src="popup.js"'],
+    ['src="cesta-url.js"', 'src="ficha-url.js"', 'src="exportar.js"', 'src="popup.js"'],
   );
   assert.ok(scripts.every((s) => s[2].trim() === ""), "script con contenido");
   assert.doesNotMatch(html, /\son[a-z]+\s*=/i, "atributo de evento en línea");
@@ -122,14 +126,23 @@ prueba("ninguna API de red, almacenamiento, navegación o escritura en la págin
   }
 });
 
-prueba("el popup solo inyecta los dos ficheros del lector, en el marco principal y el mundo aislado", () => {
+prueba("el popup solo inyecta los ficheros de un lector, en el marco principal y el mundo aislado", () => {
   const codigo = sinComentarios(leer("popup.js"));
   assert.equal(codigo.match(/executeScript/g).length, 1);
   assert.match(codigo, /frameIds:\s*\[0\]/);
   assert.match(codigo, /world:\s*"ISOLATED"/);
-  assert.match(codigo, /files:\s*\["cesta-url\.js",\s*"reader\.js"\]/);
+  assert.match(codigo, /files:\s*LECTORES\[tipo\],/);
+  const lectores = codigo.match(/const LECTORES = (\{[^}]*\});/);
+  assert.ok(lectores, "falta LECTORES");
+  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInNewContext(`(${lectores[1]})`))), {
+    cesta: ["cesta-url.js", "sesion.js", "reader.js"],
+    ficha: ["ficha-url.js", "sesion.js", "ficha.js"],
+  });
+  // El tipo sale solo de las dos comprobaciones de dirección.
+  assert.match(codigo, /const tipo = esUrlDeCestaEroski\(url\) \? "cesta" : idFicha !== null \? "ficha" : null;/);
   assert.doesNotMatch(codigo, /allFrames/);
 });
+
 
 // La única salida es la descarga local que Brais pulsa: un enlace <a
 // download> con una dirección blob: creada en el popup. Sin permiso de
@@ -216,6 +229,60 @@ prueba("sin exportación para lecturas parciales, otros estados o valores dudoso
   for (const [nombre, r] of Object.entries(casos)) {
     assert.equal(exportar.lectura(r), null, nombre);
   }
+});
+
+// La ficha solo se muestra: ningún camino de la ficha llega a la exportación.
+prueba("la lectura de una ficha no se exporta", () => {
+  const codigo = sinComentarios(leer("popup.js"));
+  const ficha = codigo.slice(codigo.indexOf("function pintarFicha("), codigo.indexOf("async function leer("));
+  assert.ok(ficha.length > 0);
+  assert.doesNotMatch(ficha, /bloqueGuardar|lecturaParaExportar|createObjectURL|download/);
+  assert.equal(exportar.lectura({ estado: "ficha", id: "9000001", nombre: "x", precio: "1,35", divisa: "EUR", anterior: false }), null);
+});
+
+prueba("dirección de la ficha: solo /es/productdetail/<id>-<slug>/ exacta", () => {
+  const ctx = vm.createContext({ URL });
+  vm.runInContext(leer("ficha-url.js"), ctx);
+  const id = ctx.idDeFichaEroski;
+  const si = {
+    "https://supermercado.eroski.es/es/productdetail/9000001-garbanzo-cocido-ficticio-400-g/": "9000001",
+    "https://supermercado.eroski.es:443/es/productdetail/1-x/": "1",
+    "https://SUPERMERCADO.eroski.es/es/productdetail/123456789012-pan-450g/": "123456789012",
+    "https://supermercado.eroski.es/es/productdetail/0900777-a/?": "0900777",
+  };
+  const no = [
+    "http://supermercado.eroski.es/es/productdetail/9000001-garbanzo/",
+    "https://supermercado.eroski.es.example.com/es/productdetail/9000001-garbanzo/",
+    "https://www.eroski.es/es/productdetail/9000001-garbanzo/",
+    "https://supermercado.eroski.es:8443/es/productdetail/9000001-garbanzo/",
+    "https://u:p@supermercado.eroski.es/es/productdetail/9000001-garbanzo/",
+    "https://supermercado.eroski.es/es/productdetail/9000001-garbanzo",
+    "https://supermercado.eroski.es/es/productdetail/9000001/",
+    "https://supermercado.eroski.es/es/productdetail/9000001-/",
+    "https://supermercado.eroski.es/es/productdetail/-garbanzo/",
+    "https://supermercado.eroski.es/es/productdetail/1234567890123-garbanzo/",
+    "https://supermercado.eroski.es/es/productdetail/%39000001-garbanzo/",
+    "https://supermercado.eroski.es/es/productdetail/９000001-garbanzo/",
+    "https://supermercado.eroski.es/es/productdetail/9000001-Garbanzo/",
+    "https://supermercado.eroski.es/es/productdetail/9000001-garbanzo--cocido/",
+    "https://supermercado.eroski.es/es/productdetail/9000001-garbanzo/x/",
+    "https://supermercado.eroski.es/es/productdetail/9000001-garbanzo/?x=1",
+    "https://supermercado.eroski.es/es/productdetail/9000001-garbanzo/#precio",
+    "https://supermercado.eroski.es/es/productdetail/9000001-garbanzo/;jsessionid=1",
+    "https://supermercado.eroski.es/eu/productdetail/9000001-garbanzo/",
+    "https://supermercado.eroski.es/es/checkout/productdetail/9000001-garbanzo/",
+    "https://supermercado.eroski.es/es/checkout/",
+    "https://supermercado.eroski.es/es/mycart/checkout/",
+    "https://supermercado.eroski.es/es/mycart/",
+    "chrome-extension://abc/popup.html",
+    "",
+    "no es una url",
+  ];
+  for (const [u, esperado] of Object.entries(si)) assert.equal(id(u), esperado, u);
+  for (const u of no) assert.equal(id(u), null, u);
+  // Ninguna dirección es a la vez cesta y ficha.
+  vm.runInContext(leer("cesta-url.js"), ctx);
+  for (const u of Object.keys(si)) assert.equal(ctx.esUrlDeCestaEroski(u), false, u);
 });
 
 prueba("dirección de la cesta", () => {
