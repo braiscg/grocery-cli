@@ -1,9 +1,11 @@
 // Popup de la extensión. Al abrirse (el clic de Brais en el icono, que es lo
-// que concede activeTab) comprueba que la pestaña activa es la cesta y, solo
-// entonces, inyecta el lector en su marco principal. Todo se pinta con
-// textContent; nada se guarda, se copia ni se envía por sí solo. Con una
-// cesta completa ofrece un enlace «Guardar lectura» que, solo si Brais lo
-// pulsa, descarga la lectura como archivo local (ver exportar.js).
+// que concede activeTab) comprueba que la pestaña activa es la cesta o una
+// ficha de producto y, solo entonces, inyecta el lector que toca en su marco
+// principal. Todo se pinta con textContent; nada se guarda, se copia ni se
+// envía por sí solo. Con una cesta completa ofrece un enlace «Guardar
+// lectura» que, solo si Brais lo pulsa, descarga la lectura como archivo
+// local (ver exportar.js). La lectura de una ficha solo se muestra: no se
+// guarda ni se pasa al plan.
 "use strict";
 
 const salida = document.getElementById("salida");
@@ -62,11 +64,18 @@ function pintar(...hijos) {
   salida.replaceChildren(...hijos);
 }
 
+// Ficheros que se inyectan para cada tipo de página, en este orden. El
+// último es el lector; su valor final es el resultado.
+const LECTORES = {
+  cesta: ["cesta-url.js", "sesion.js", "reader.js"],
+  ficha: ["ficha-url.js", "sesion.js", "ficha.js"],
+};
+
 const MENSAJES = {
   fuera: [
     "info",
-    "Esta pestaña no es tu cesta de Eroski.",
-    "Abre https://supermercado.eroski.es/es/mycart/ en esta pestaña, con tu sesión iniciada, y vuelve a pulsar la extensión.",
+    "Esta pestaña no es tu cesta ni una ficha de producto de Eroski.",
+    "Abre https://supermercado.eroski.es/es/mycart/ o la ficha de un producto (…/es/productdetail/<id>-<nombre>/) en esta pestaña, con tu sesión iniciada, y vuelve a pulsar la extensión.",
   ],
   cargando: ["info", "La página aún se está cargando.", "Espera a que termine y pulsa «Volver a leer»."],
   "sin-sesion": [
@@ -87,8 +96,18 @@ const MENSAJES = {
   error: ["aviso", "No se pudo leer la pestaña.", "Recarga la cesta y vuelve a pulsar la extensión."],
 };
 
-function pintarEstado(estado, motivo) {
-  const [clase, titulo, detalle] = MENSAJES[estado] || MENSAJES.error;
+// En una ficha, los estados que no son «ficha» dejan el precio sin dato.
+const MENSAJES_FICHA = {
+  "sin-sesion": [
+    "aviso",
+    "Precio sin dato: la página no muestra una sesión iniciada.",
+    "Sin sesión, el precio podría no ser el de tu tienda. Inicia sesión en Eroski (con el código del SMS), vuelve a la ficha y pulsa otra vez.",
+  ],
+  marcado: ["aviso", "Precio sin dato: la ficha no deja claro cuál es el precio actual.", ""],
+};
+
+function pintarEstado(estado, motivo, enFicha) {
+  const [clase, titulo, detalle] = (enFicha && MENSAJES_FICHA[estado]) || MENSAJES[estado] || MENSAJES.error;
   const caja = nodo("div", undefined, clase);
   caja.append(nodo("p", titulo));
   const extra = typeof motivo === "string" && motivo !== "" ? motivo : detalle;
@@ -163,6 +182,63 @@ function pintarResultado(r) {
   pintarEstado(r.estado, r.estado === "marcado" ? r.motivo : undefined);
 }
 
+const SIN_COMPROBAR = [
+  "Tienda o zona: no se sabe a qué tienda o zona corresponde este precio.",
+  "Stock: no se ha comprobado si el producto está disponible.",
+  "Coste final: el importe en la cesta puede ser otro (ofertas, peso, cantidades, envío). No se recalcula nada.",
+];
+
+// Solo se pinta una ficha con la forma exacta y el mismo ID que la
+// dirección de la pestaña; cualquier otra cosa es un error.
+function pintarFicha(r, idPestana) {
+  const IMPORTE = /^(?:0|[1-9][0-9]{0,2}(?:\.[0-9]{3}){0,2}),[0-9]{2}$/;
+  const valida =
+    r &&
+    typeof r === "object" &&
+    r.estado === "ficha" &&
+    r.id === idPestana &&
+    /^[0-9]{1,12}$/.test(r.id) &&
+    esTexto(r.nombre) &&
+    esTexto(r.precio) &&
+    IMPORTE.test(r.precio) &&
+    r.precio !== "0,00" &&
+    r.divisa === "EUR" &&
+    typeof r.anterior === "boolean";
+  if (!valida) {
+    if (r && typeof r === "object" && typeof r.estado === "string" && r.estado !== "ficha") {
+      pintarEstado(r.estado, r.estado === "marcado" ? r.motivo : undefined, true);
+    } else {
+      pintarEstado("error");
+    }
+    return;
+  }
+  const hora = new Date().toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const producto = nodo("p", r.nombre);
+  producto.append(nodo("span", ` · ID ${r.id}`, "detalle"));
+  const precio = nodo("p", `Precio mostrado ahora: ${r.precio} € (EUR)`, "ok");
+  precio.id = "precio";
+  const pendiente = nodo("div", undefined, "info");
+  pendiente.id = "pendiente";
+  pendiente.append(nodo("p", "Pendiente de comprobar:"));
+  const lista = nodo("ul");
+  for (const t of SIN_COMPROBAR) {
+    lista.append(nodo("li", t));
+  }
+  pendiente.append(lista);
+  const notas = [];
+  if (r.anterior) {
+    notas.push(nodo("p", "La ficha muestra también un importe anterior. No se usa.", "detalle"));
+  }
+  notas.push(
+    nodo(
+      "p",
+      `Lectura de la ficha a las ${hora}. No se actualiza sola, no se guarda y no se pasa al plan.`,
+      "detalle",
+    ),
+  );
+  pintar(nodo("p", "Ficha de producto", "detalle"), producto, precio, pendiente, ...notas);
+}
+
 async function leer() {
   soltarLectura();
   pintar(nodo("p", "Leyendo la pestaña…"));
@@ -175,7 +251,10 @@ async function leer() {
   }
   // Sin el clic de Brais, activeTab no da la dirección de la pestaña y esta
   // comprobación falla: no se inyecta nada.
-  if (!pestana || typeof pestana.id !== "number" || !esUrlDeCestaEroski(pestana.url || "")) {
+  const url = (pestana && pestana.url) || "";
+  const idFicha = idDeFichaEroski(url);
+  const tipo = esUrlDeCestaEroski(url) ? "cesta" : idFicha !== null ? "ficha" : null;
+  if (!pestana || typeof pestana.id !== "number" || tipo === null) {
     pintarEstado("fuera");
     return;
   }
@@ -184,14 +263,19 @@ async function leer() {
     respuesta = await chrome.scripting.executeScript({
       target: { tabId: pestana.id, frameIds: [0] },
       world: "ISOLATED",
-      files: ["cesta-url.js", "reader.js"],
+      files: LECTORES[tipo],
     });
   } catch (_) {
     // El mensaje de Chrome puede citar la dirección; no se muestra.
     pintarEstado("error");
     return;
   }
-  pintarResultado(Array.isArray(respuesta) && respuesta.length === 1 ? respuesta[0].result : null);
+  const r = Array.isArray(respuesta) && respuesta.length === 1 ? respuesta[0].result : null;
+  if (tipo === "ficha") {
+    pintarFicha(r, idFicha);
+  } else {
+    pintarResultado(r);
+  }
 }
 
 document.getElementById("releer").addEventListener("click", leer);

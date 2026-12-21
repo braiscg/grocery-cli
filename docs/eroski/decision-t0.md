@@ -114,7 +114,8 @@ Todo esto se puede preparar sin Eroski y sin la cuenta:
 
 - Rellenar el plan de la sección 5.3 con un ID y un precio ficticios y repasar la secuencia y las paradas.
 - Comprobar el complemento con `make js-check`: comprobaciones estáticas, solo con Node, sin navegador.
-- Ensayar las lecturas del complemento con `make js-browser-test`: Chromium real sobre las fixtures sintéticas de `browser/test/testdata/` (cesta con líneas, vacía, parcial y captcha). Necesita Chromium; ver `browser/README.md`.
+- Ensayar las lecturas del complemento con `make js-browser-test`: Chromium real sobre las fixtures sintéticas de `browser/test/testdata/` (cesta con líneas, vacía, parcial, captcha y ficha de producto). Necesita Chromium; ver `browser/README.md`.
+- Para el paso 3, el complemento (0.3.0) lee en la ficha el ID y el precio que la ficha marca como actual, en EUR. No acredita la tienda o zona ni el stock: esas dos comprobaciones siguen siendo de Brais, a ojo. El precio leído no se guarda ni pasa al plan.
 - Comprobar con `grocery --store eroski plan <id>` que la previsualización deja la línea pendiente y no escribe nada.
 - Preparar la comparación entre el estado inicial y el final con dos lecturas sintéticas, una igual y otra con una línea de más.
 

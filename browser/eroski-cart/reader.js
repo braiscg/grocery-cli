@@ -1,7 +1,7 @@
 // Lector de la cesta. El popup lo inyecta en el marco principal de la pestaña
 // activa, en el mundo aislado de la extensión, justo después de cesta-url.js
-// y solo cuando Brais pulsa la extensión. El valor de la última expresión es
-// lo que recibe el popup.
+// y sesion.js, y solo cuando Brais pulsa la extensión. El valor de la última
+// expresión es lo que recibe el popup.
 //
 // Qué lee: la estructura que describe docs/eroski/sesion-y-cesta.md (señal de
 // sesión en la cabecera, contador y total de la cesta y, por línea, ID,
@@ -29,60 +29,18 @@
   if (document.readyState === "loading") {
     return resultado("cargando");
   }
-  if (document.querySelector('base[href*="/recaptcha/challengepage"]')) {
-    return resultado("bloqueo");
+  const sesion = globalThis.sesionEroski;
+  const oculto = globalThis.ocultoEnMarcado;
+  if (typeof sesion !== "function" || typeof oculto !== "function") {
+    return resultado("error", { motivo: "No se cargó la comprobación de la sesión." });
+  }
+  const s = sesion();
+  if (s.estado !== "ok") {
+    return s;
   }
 
   const todos = (raiz, selector) => Array.from(raiz.querySelectorAll(selector));
   const texto = (el) => el.textContent.replace(/\s+/g, " ").trim();
-
-  // Marcas que ocultan un elemento o lo sacan de la interacción. Son las
-  // mismas que exige el núcleo en Go; se miran en el marcado y no en el
-  // estilo calculado, porque el menú de la cuenta puede estar plegado.
-  const CLASES_OCULTAS = ["hidden", "hide", "d-none", "visibility-none", "sr-only"];
-  const ESTILO_OCULTO = /(display\s*:\s*none|visibility\s*:\s*hidden)/i;
-  const oculto = (el) =>
-    el.hasAttribute("hidden") ||
-    el.hasAttribute("inert") ||
-    (el.getAttribute("aria-hidden") || "").trim().toLowerCase() === "true" ||
-    ESTILO_OCULTO.test(el.getAttribute("style") || "") ||
-    CLASES_OCULTAS.some((c) => el.classList.contains(c));
-
-  // Señal positiva de sesión: un único bloque login-check dentro del <header>
-  // hijo de <body>, con un único enlace HTTPS de cierre de sesión del área de
-  // cliente y nada oculto entre el enlace y la raíz. Del enlace solo se miran
-  // protocolo, host y ruta; nunca se devuelve.
-  const bloques = todos(document, ".login-check");
-  if (bloques.length > 1) {
-    return marcado("Hay más de un bloque de sesión en la cabecera.");
-  }
-  if (bloques.length === 0) {
-    return resultado("sin-sesion");
-  }
-  let enCabecera = false;
-  for (let p = bloques[0].parentElement; p; p = p.parentElement) {
-    if (p.localName === "header" && p.parentElement === document.body) {
-      enCabecera = true;
-    }
-  }
-  if (!enCabecera) {
-    return resultado("sin-sesion");
-  }
-  const cierres = todos(bloques[0], "a[href]").filter(
-    // origin incluye el puerto: https://areacliente.eroski.es:8443 no vale.
-    (a) => a.origin === "https://areacliente.eroski.es" && a.username === "" && a.password === "" && a.pathname === "/areacliente/es/logout",
-  );
-  if (cierres.length > 1) {
-    return marcado("Hay más de un enlace de cierre de sesión.");
-  }
-  if (cierres.length === 0) {
-    return resultado("sin-sesion");
-  }
-  for (let el = cierres[0]; el; el = el.parentElement) {
-    if (oculto(el)) {
-      return resultado("sin-sesion");
-    }
-  }
 
   // Importes con la forma estricta 1.234,56 y cantidades de hasta cuatro
   // cifras con, como mucho, tres decimales. Se devuelven como texto, tal y
