@@ -13,6 +13,22 @@ var ErrUnsupported = errors.New("not supported for this store yet")
 // request or answered with a challenge. Callers must stop querying that store.
 var ErrBlocked = errors.New("store blocked the request")
 
+// ErrNotFound and ErrOutOfStock are returned (wrapped) by Verifier.Verify only
+// when the store itself confirms that the product does not exist or has no
+// stock. Any other failure means the product is unverified, not absent.
+var (
+	ErrNotFound   = errors.New("store confirmed the product does not exist")
+	ErrOutOfStock = errors.New("store confirmed the product is out of stock")
+)
+
+// Verifier is implemented by stores that can confirm one product by ID alone:
+// the ID matches, and the price and availability are those of the user's zone.
+// A nil error means all of that was verified; Product.Available and Price from
+// Search or Product carry no such guarantee.
+type Verifier interface {
+	Verify(id string) (*Product, error)
+}
+
 // Hit is one product in a search or category listing.
 type Hit struct {
 	ID           string  `json:"id"`
