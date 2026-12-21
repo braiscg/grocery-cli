@@ -24,6 +24,12 @@ const planHelp = `  plan -f <file> | <id>...  read-only plan preview for one exp
                             Never writes the cart or searches by name. No store can
                             verify lines yet: every line is pending, there is no
                             total and the command exits 1.
+  plan --compare-carts <file>
+                            offline check of two local Eroski cart readings
+                            (antes, despues) against a one-unit proposal (ID,
+                            card price, ceiling); see docs/eroski/comparar-cestas.md.
+                            Reads only the file; exit 0 only on a match. Not an
+                            approval or proof of session.
 `
 
 // planQtyRe is the quantity grammar: digits, then optionally '.' and 1 to 3
@@ -50,10 +56,19 @@ type planPreview struct {
 // cmdPlan previews '<id> [qty]' lines for one explicit store. It makes no store
 // request: no cart access, no name search, no product lookup.
 func cmdPlan(args []string) error {
-	fs, cf, file := newPlanFlags()
+	fs, cf, file, compare := newPlanFlags()
 	parseFlags(fs, args)
-	fileSet := false
-	fs.Visit(func(f *flag.Flag) { fileSet = fileSet || f.Name == "f" })
+	fileSet, compareSet := false, false
+	fs.Visit(func(f *flag.Flag) {
+		fileSet = fileSet || f.Name == "f"
+		compareSet = compareSet || f.Name == "compare-carts"
+	})
+	if compareSet {
+		if fileSet || len(fs.Args()) > 0 {
+			return fmt.Errorf("--compare-carts takes no -f and no IDs: the proposal is inside the file")
+		}
+		return cmdPlanCompare(cf, *compare)
+	}
 
 	if cf.store == "" && os.Getenv("GROCERY_STORE") == "" {
 		return fmt.Errorf("plan needs an explicit store: --store <key> or GROCERY_STORE")
@@ -77,14 +92,15 @@ func cmdPlan(args []string) error {
 	return fmt.Errorf("plan incomplete: %d of %d lines pending", len(lines), len(lines))
 }
 
-func newPlanFlags() (*flag.FlagSet, *common, *string) {
+func newPlanFlags() (*flag.FlagSet, *common, *string, *string) {
 	fs, cf := newCommonFlags("plan")
 	file := fs.String("f", "", "file with one '<id> [qty]' per line ('-' for stdin)")
+	compare := fs.String("compare-carts", "", "JSON file with two local cart readings and a one-unit proposal ('-' for stdin)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: grocery --store <key> plan [--json|--toon] -f <file> | <id>...\n\n"+planHelp+"\nflags:\n")
+		fmt.Fprint(fs.Output(), "usage: grocery --store <key> plan [--json|--toon] -f <file> | <id>... | --compare-carts <file>\n\n"+planHelp+"\nflags:\n")
 		fs.PrintDefaults()
 	}
-	return fs, cf, file
+	return fs, cf, file, compare
 }
 
 func printPlan(p planPreview) {
