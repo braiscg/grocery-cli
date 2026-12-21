@@ -145,12 +145,20 @@
   if (todos(document, "div.shopping-cart-item").length !== lineas.length) {
     return marcado("Hay líneas de cesta fuera del contenedor.");
   }
-  if (lineas.length !== declaradas) {
-    return marcado("El número de líneas mostradas no coincide con el que declara la cesta.");
+  // En una cesta real el contador de la cabecera superaba las líneas
+  // visibles sin coincidir con la suma de cantidades, así que no se sabe qué
+  // cuenta. Con más contador que líneas solo se ofrece una vista parcial;
+  // con menos, la página contradice la cesta.
+  if (lineas.length > declaradas) {
+    return marcado("La página muestra más líneas de las que declara la cesta.");
   }
-  if (declaradas === 0) {
+  if (lineas.length === 0) {
+    if (declaradas > 0) {
+      return marcado("La cabecera indica que hay líneas, pero la página no muestra ninguna.");
+    }
     return total === "0,00" ? resultado("vacia") : marcado("Cesta sin líneas con un total distinto de cero.");
   }
+  const parcial = lineas.length < declaradas;
 
   const leidas = [];
   const vistos = new Set();
@@ -191,11 +199,11 @@
     if (descripciones.length !== 1) {
       return marcado("Una línea no tiene una única descripción.");
     }
-    // Un único párrafo en toda la descripción, hijo directo y solo con
-    // texto. Si hay más, no se sabe cuál es el nombre.
-    const parrafos = todos(descripciones[0], "p");
-    const unico = parrafos.length === 1 && parrafos[0].parentElement === descripciones[0] && parrafos[0].children.length === 0;
-    const nombre = unico ? texto(parrafos[0]) : "";
+    // El nombre es el único párrafo hijo directo de la descripción, solo
+    // con texto. Los párrafos anidados (detalles y ofertas) no cuentan; con
+    // dos párrafos directos no se sabe cuál es el nombre.
+    const parrafos = todos(descripciones[0], ":scope > p");
+    const nombre = parrafos.length === 1 && parrafos[0].children.length === 0 ? texto(parrafos[0]) : "";
     if (nombre === "") {
       return marcado("Una línea no tiene nombre de producto.");
     }
@@ -209,5 +217,7 @@
     // por unidad. Con otra cantidad no se sabe si es por unidad o por línea.
     leidas.push({ id, nombre, cantidad, importe: mostrado, porUnidad: cantidad === "1" });
   }
-  return resultado("cesta", { lineas: leidas, total });
+  // En la vista parcial el total de la cabecera puede incluir líneas que no
+  // se ven, así que no se devuelve.
+  return parcial ? resultado("parcial", { lineas: leidas }) : resultado("cesta", { lineas: leidas, total });
 })();

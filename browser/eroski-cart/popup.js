@@ -57,8 +57,14 @@ function pintarEstado(estado, motivo) {
   pintar(caja);
 }
 
+// Con total === null es la vista parcial: hay líneas que la página no
+// muestra y el total no se enseña.
 function pintarCesta(lineas, total) {
-  const cabecera = nodo("p", `${lineas.length} ${lineas.length === 1 ? "línea" : "líneas"} en la cesta.`, "ok");
+  const cuantas = `${lineas.length} ${lineas.length === 1 ? "línea" : "líneas"}`;
+  const cabecera =
+    total === null
+      ? nodo("p", `Vista parcial: ${cuantas} comprobadas. La cesta podría tener más líneas que la página no muestra.`, "aviso")
+      : nodo("p", `${cuantas} en la cesta.`, "ok");
   const tabla = nodo("table");
   const fila = nodo("tr");
   fila.append(nodo("th", "Producto"), nodo("th", "Cant.", "num"), nodo("th", "Importe", "num"));
@@ -77,7 +83,11 @@ function pintarCesta(lineas, total) {
     cuerpo.append(tr);
   }
   tabla.append(cuerpo);
-  pintar(cabecera, tabla, nodo("p", `Total que muestra Eroski: ${total} €`));
+  const pie =
+    total === null
+      ? nodo("p", "Total no mostrado: con líneas sin ver no se puede comprobar.", "detalle")
+      : nodo("p", `Total que muestra Eroski: ${total} €`);
+  pintar(cabecera, tabla, pie);
 }
 
 function esTexto(v) {
@@ -95,12 +105,14 @@ function pintarResultado(r) {
     pintar(nodo("p", "Tu cesta está vacía: 0 líneas y total 0,00 €.", "ok"));
     return;
   }
-  if (r.estado === "cesta") {
+  if (r.estado === "cesta" || r.estado === "parcial") {
     const lineasValidas =
       Array.isArray(r.lineas) &&
       r.lineas.length > 0 &&
       r.lineas.every((l) => l && esTexto(l.id) && esTexto(l.nombre) && esTexto(l.cantidad) && esTexto(l.importe) && typeof l.porUnidad === "boolean");
-    if (lineasValidas && esTexto(r.total)) {
+    if (lineasValidas && r.estado === "parcial" && r.total === undefined) {
+      pintarCesta(r.lineas, null);
+    } else if (lineasValidas && r.estado === "cesta" && esTexto(r.total)) {
       pintarCesta(r.lineas, r.total);
     } else {
       pintarEstado("error");

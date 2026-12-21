@@ -21,6 +21,7 @@ No borres ni muevas esa carpeta después: el navegador la sigue usando.
 Lo que puede responder:
 
 - **Cesta con líneas.** Con cantidad 1, el importe es el precio por unidad. Con otra cantidad, se muestra tal cual, sin decir si es por unidad o por línea, porque no se ha podido comprobar.
+- **Vista parcial.** La cabecera indica más líneas de las que muestra la página. Se enseñan las líneas comprobadas, con el aviso de que puede haber más, y no se enseña el total.
 - **Cesta vacía.** Solo si la página lo dice: 0 líneas y total 0,00 €.
 - **Sin sesión.** La página no muestra una sesión iniciada. No quiere decir que la cesta esté vacía.
 - **No es la cesta.** La pestaña no es `supermercado.eroski.es/es/mycart/`.

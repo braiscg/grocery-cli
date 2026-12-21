@@ -99,7 +99,11 @@ const casos = [
   ["captcha en la dirección de la cesta", CESTA, () => fixture("captcha.html"), { estado: "bloqueo" }],
   ["otra ruta", "https://supermercado.eroski.es/es/myorders/", () => dos, { estado: "fuera" }],
   ["otro basketType", "https://supermercado.eroski.es/es/mycart/?basketType=OTRO", () => dos, { estado: "fuera" }],
-  ["contador que no cuadra", CESTA, () => cambia(dos, '<span class="shopping-carts-lines">2</span>', '<span class="shopping-carts-lines">3</span>'), { estado: "marcado" }],
+  ["vista parcial: contador mayor que las líneas", CESTA, () => fixture("cart_partial.html"), { estado: "parcial", lineas: LINEAS }],
+  ["contador una línea por encima", CESTA, () => cambia(dos, '<span class="shopping-carts-lines">2</span>', '<span class="shopping-carts-lines">3</span>'), { estado: "parcial", lineas: LINEAS }],
+  ["contador menor que las líneas", CESTA, () => cambia(dos, '<span class="shopping-carts-lines">2</span>', '<span class="shopping-carts-lines">1</span>'), { estado: "marcado" }],
+  ["contador positivo sin líneas", CESTA, () => cambia(vacia, '<span class="shopping-carts-lines">0</span>', '<span class="shopping-carts-lines">2</span>'), { estado: "marcado" }],
+  ["vista parcial con una línea mal formada", CESTA, () => cambia(fixture("cart_partial.html"), 'data-productid="900002"', 'data-productid="900003"'), { estado: "marcado" }],
   ["contador ilegible", CESTA, () => cambia(dos, '<span class="shopping-carts-lines">2</span>', '<span class="shopping-carts-lines">dos</span>'), { estado: "marcado" }],
   ["totales distintos", CESTA, () => cambia(dos, '<span class="shopping-cart-inactive"><span class="price"><span>4,10', '<span class="shopping-cart-inactive"><span class="price"><span>4,20'), { estado: "marcado" }],
   ["total sin la forma estricta", CESTA, () => cambia(dos, '<span class="shopping-cart-mobile"><span class="price"><span>4,10', '<span class="shopping-cart-mobile"><span class="price"><span>4.10'), { estado: "marcado" }],
@@ -121,7 +125,8 @@ const casos = [
   ["segunda cifra en el importe de una línea", CESTA, () => cambia(dos, '<span>1,35</span><span class="euro">€</span>', '<span>1,35</span><span class="euro">€</span><span>0,90</span>'), { estado: "marcado" }],
   ["importe de línea en otra divisa", CESTA, () => cambia(dos, '<span>1,35</span><span class="euro">€</span>', '<span>1,35</span><span class="euro">GBP</span>'), { estado: "marcado" }],
   ["párrafo añadido antes del nombre", CESTA, () => cambia(dos, "<p>Garbanzo cocido ficticio 400 g</p>", "<p>Oferta 2x1</p><p>Garbanzo cocido ficticio 400 g</p>"), { estado: "marcado" }],
-  ["párrafo anidado además del nombre", CESTA, () => cambia(dos, '<div class="offer_alerts"></div>', '<div class="offer_alerts"><p>Oferta</p></div>'), { estado: "marcado" }],
+  ["párrafos anidados de detalle junto al nombre", CESTA, () => cambia(dos, '<div class="offer_alerts"></div>', '<div class="offer_alerts"><p>Oferta</p><p>Otro detalle</p></div>'), { estado: "cesta", lineas: LINEAS, total: "4,10" }],
+  ["segundo párrafo directo después del nombre", CESTA, () => cambia(dos, "<p>Garbanzo cocido ficticio 400 g</p>", "<p>Garbanzo cocido ficticio 400 g</p><p>Detalle</p>"), { estado: "marcado" }],
   ["nombre con marcado dentro", CESTA, () => cambia(dos, "<p>Garbanzo cocido ficticio 400 g</p>", "<p><b>Oferta</b> Garbanzo cocido ficticio 400 g</p>"), { estado: "marcado" }],
 ];
 
@@ -206,7 +211,7 @@ async function conExtension(ruta, fn) {
   const errores = [];
   context.on("weberror", (e) => errores.push(String(e.error())));
   try {
-    const ajenas = await servir(context, { "/es/mycart/?basketType=ALI": dos, "/es/myorders/": dos });
+    const ajenas = await servir(context, { "/es/mycart/?basketType=ALI": dos, "/es/mycart/": fixture("cart_partial.html"), "/es/myorders/": dos });
     await fn(context, idDe(ruta));
     assert.deepEqual(ajenas, [], "peticiones fuera de las fixtures");
     assert.deepEqual(errores, [], "errores de JavaScript");
@@ -295,6 +300,11 @@ await prueba("extensión (copia de prueba con permiso de host): el popup lee la 
       assert.match(r.texto, /2,75 €\s+importe mostrado; no se sabe si es por unidad o por línea/);
       assert.match(r.texto, /Total que muestra Eroski: 4,10 €/);
       assert.doesNotMatch(r.html, /<script|<a |href=/, "el popup copió marcado de la página");
+
+      const parcial = await leerCon("https://supermercado.eroski.es/es/mycart/");
+      assert.match(parcial.texto, /Vista parcial: 2 líneas comprobadas\. La cesta podría tener más líneas/);
+      assert.match(parcial.texto, /Total no mostrado/);
+      assert.doesNotMatch(parcial.texto, /12,40|Total que muestra/);
 
       const fuera = await leerCon("https://supermercado.eroski.es/es/myorders/");
       assert.match(fuera.texto, /Esta pestaña no es tu cesta de Eroski\./);
