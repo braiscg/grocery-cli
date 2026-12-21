@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -36,9 +37,8 @@ func (f *fakeEroski) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // The whole path runs as a user would call it: entry point, registry, the
-// Eroski adapter and its process-wide gate, so the cases run in order, one
-// second apart, and the 403 comes last because it blocks Eroski for the rest
-// of the test binary.
+// Eroski adapter and its process-wide gate, so the cases run one second
+// apart. None of them blocks the gate; the 403 runs in its own process below.
 func TestSearchExactIDThroughTheCLI(t *testing.T) {
 	b, err := os.ReadFile("../../internal/eroski/testdata/search_exact_id.html")
 	if err != nil {
@@ -101,9 +101,42 @@ func TestSearchExactIDThroughTheCLI(t *testing.T) {
 			t.Fatalf("exit %d: %s", code, out)
 		}
 	})
-	t.Run("a block is an error, not unconfirmed", func(t *testing.T) {
-		code, out := call(t, fakeAnswer{status: 403}, "--exact-id", "--json", "900001")
-		if code != 1 || out != "" {
+	t.Run("an argument with two ids sends nothing", func(t *testing.T) {
+		fake.answers = []fakeAnswer{ok}
+		before := len(fake.terms)
+		for _, arg := range []string{"900001 900002", "0900001 900001", "900001\t900002", " 900001", "900001\u00a0"} {
+			for _, format := range []string{"--json", "--toon", "--exact-id"} {
+				if code, out := runCLI(t, "--store", "eroski", "search", "--exact-id", format, arg); code != 1 || out != "" {
+					t.Fatalf("%q %s: exit %d, stdout %q; want 1 and nothing", arg, format, code, out)
+				}
+			}
+		}
+		if got := fake.terms[before:]; len(got) != 0 {
+			t.Fatalf("requests %v, want none", got)
+		}
+	})
+	// The two links the review reproduced: a foreign host that copies the
+	// product path, and a product path under a prefix or with a segment after
+	// it. The analytics still say 900001, so the tile is inconsistent.
+	for name, body := range map[string]string{
+		"foreign host":     strings.Replace(page, "https://supermercado.eroski.es:443/es/productdetail/900001-", "https://evil.example/es/productdetail/900001-", 1),
+		"prefixed path":    strings.Replace(page, "eroski.es:443/es/productdetail/900001-", "eroski.es:443/promo/es/productdetail/900001-", 1),
+		"segment after it": strings.Replace(page, "/es/productdetail/900001-producto-ficticio/", "/es/productdetail/900001-producto-ficticio/reviews/", 1),
+	} {
+		t.Run("link "+name+" fails", func(t *testing.T) {
+			if body == page {
+				t.Fatal("fixture changed")
+			}
+			if code, out := call(t, fakeAnswer{status: 200, body: body}, "--exact-id", "--json", "900001"); code != 1 || out != "" {
+				t.Fatalf("exit %d, stdout %q; want 1 and nothing", code, out)
+			}
+		})
+	}
+	t.Run("a tile twice fails in T3, before exact selection", func(t *testing.T) {
+		i := strings.Index(page, `<div class="col border-0 product-item-lineal item-type-1">`)
+		j := strings.Index(page, `</div></body>`)
+		dup := strings.Replace(page[:j]+page[i:j]+page[j:], "(2)", "(4)", 1)
+		if code, out := call(t, fakeAnswer{status: 200, body: dup}, "--exact-id", "--json", "900001"); code != 1 || out != "" {
 			t.Fatalf("exit %d, stdout %q; want 1 and nothing", code, out)
 		}
 	})
@@ -130,5 +163,34 @@ func TestSearchExactIDRejectsMisuse(t *testing.T) {
 		if c == "Search" {
 			t.Fatalf("misuse reached Search: %v", spy.calls)
 		}
+	}
+}
+
+// blockedChild marks the child process of TestSearchExactIDBlocked.
+const blockedChild = "GROCERY_TEST_EXACT_ID_403"
+
+// A 403 is an error, never "unconfirmed", and blocks Eroski for the rest of
+// the process, so a second search sends nothing. The block lives in the
+// adapter's process-wide gate, so the case runs in a child process and leaves
+// this test binary's gate untouched.
+func TestSearchExactIDBlocked(t *testing.T) {
+	if os.Getenv(blockedChild) == "1" {
+		fake := &fakeEroski{answers: []fakeAnswer{{status: 403}}}
+		http.DefaultTransport = fake
+		for i := 0; i < 2; i++ {
+			if code, out := runCLI(t, "--store", "eroski", "search", "--exact-id", "--json", "900001"); code != 1 || out != "" {
+				t.Fatalf("call %d: exit %d, stdout %q; want 1 and nothing", i+1, code, out)
+			}
+		}
+		if len(fake.terms) != 1 {
+			t.Fatalf("requests %v, want exactly one and no retry", fake.terms)
+		}
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSearchExactIDBlocked$", "-test.count=1", "-test.v")
+	cmd.Env = append(os.Environ(), blockedChild+"=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "--- PASS: TestSearchExactIDBlocked") {
+		t.Fatalf("child: %v\n%s", err, out)
 	}
 }

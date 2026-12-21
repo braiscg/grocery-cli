@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/jgalea/grocery-cli/internal/match"
 	"github.com/jgalea/grocery-cli/internal/store"
@@ -21,7 +22,7 @@ func cmdSearch(args []string) error {
 		if *eco || *cheapest {
 			return fmt.Errorf("--exact-id does not combine with --eco or --cheapest")
 		}
-		if len(fs.Args()) != 1 || strings.TrimSpace(fs.Args()[0]) != fs.Args()[0] || fs.Args()[0] == "" {
+		if len(fs.Args()) != 1 || fs.Args()[0] == "" || strings.ContainsFunc(fs.Args()[0], unicode.IsSpace) {
 			return fmt.Errorf("usage: grocery search --exact-id <id>")
 		}
 		return searchExactID(cf, fs.Args()[0])

@@ -86,3 +86,53 @@ func TestExactIDTwice(t *testing.T) {
 		t.Fatalf("err = %v, want ErrIdentity", err)
 	}
 }
+
+// Only an ordinary product page of the shop names a product; the link is read
+// as text and never followed.
+func TestLinkID(t *testing.T) {
+	cases := map[string]string{
+		"https://supermercado.eroski.es:443/es/productdetail/0900001-producto-ficticio/": "0900001",
+		"https://supermercado.eroski.es/es/productdetail/900001-producto-ficticio/":      "900001",
+		"https://supermercado.eroski.es/es/productdetail/900001-producto-ficticio":       "900001",
+		"/es/productdetail/900001-producto-ficticio/":                                    "900001",
+
+		"https://evil.example/es/productdetail/900001-producto-ficticio/":                "",
+		"https://supermercado.eroski.es.evil.example/es/productdetail/900001-x/":         "",
+		"https://evil.example/https://supermercado.eroski.es/es/productdetail/900001-x/": "",
+		"//supermercado.eroski.es/es/productdetail/900001-x/":                            "",
+		"http://supermercado.eroski.es/es/productdetail/900001-x/":                       "",
+		"https://supermercado.eroski.es:8443/es/productdetail/900001-x/":                 "",
+		"https://user@supermercado.eroski.es/es/productdetail/900001-x/":                 "",
+		"https://supermercado.eroski.es/promo/es/productdetail/900001-x/":                "",
+		"https://supermercado.eroski.es/es/productdetail/900001-x/reviews/":              "",
+		"https://supermercado.eroski.es/es/productdetail/900001-x/?ratingsZone=true":     "",
+		"https://supermercado.eroski.es/es/productdetail/900001-x/#top":                  "",
+		"https://supermercado.eroski.es/es/productdetail/900001/":                        "",
+		"https://supermercado.eroski.es/es/productdetail/900001-x%2Fy/":                  "",
+		"es/productdetail/900001-x/":                                                     "",
+		"javascript:alert(1)//supermercado.eroski.es/es/productdetail/900001-x/":         "",
+		"": "",
+	}
+	for href, want := range cases {
+		if got := linkID(href); got != want {
+			t.Errorf("linkID(%q) = %q, want %q", href, got, want)
+		}
+	}
+}
+
+// T3 already rejects one product in two tiles as changed markup, before any
+// exact selection: a failure, never unconfirmed and never a match.
+func TestExactIDDuplicateTileFailsInT3(t *testing.T) {
+	page := fixture(t, "search_exact_id.html")
+	i := strings.Index(page, `<div class="col border-0 product-item-lineal item-type-1"><div class="product-item"><h2 class="product-title"><a class="product-title-link" data-metrics="{&quot;event&quot;:&quot;select_item&quot;,&quot;ecommerce&quot;:{&quot;currency&quot;:&quot;EUR&quot;,&quot;items&quot;:[{&quot;price&quot;:1.95`)
+	j := strings.Index(page, `</div></body>`)
+	if i < 0 || j < i {
+		t.Fatal("fixture changed")
+	}
+	tile := page[i:j]
+	dup := strings.Replace(page[:j]+tile+page[j:], "(2)", "(3)", 1)
+	hit, reqs, err := exactID(t, dup, "900001")
+	if !errors.Is(err, ErrMarkupChanged) || hit != nil || reqs != 1 {
+		t.Fatalf("hit=%+v err=%v reqs=%d, want ErrMarkupChanged in 1 request", hit, err, reqs)
+	}
+}
