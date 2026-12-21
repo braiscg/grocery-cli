@@ -219,6 +219,18 @@ func TestSearchStockOnlyFromTheTilesOwnForm(t *testing.T) {
 		{"control with disabled=disabled", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" disabled="disabled">Añadir`, 1)},
 		{"control with aria-disabled", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" aria-disabled="true">Añadir`, 1)},
 		{"control with disabled class", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct disabled">Añadir`, 1)},
+		{"aria-disabled with spaces around =", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" aria-disabled = "true">Añadir`, 1)},
+		{"aria-disabled unquoted", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" aria-disabled=true>Añadir`, 1)},
+		{"ARIA-DISABLED upper case", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" ARIA-DISABLED="true">Añadir`, 1)},
+		{"aria-disabled single quotes", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" aria-disabled='true'>Añadir`, 1)},
+		{"aria-disabled TRUE padded", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" aria-disabled=" TRUE ">Añadir`, 1)},
+		{"aria-disabled as character reference", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" aria-disabled="&#116;rue">Añadir`, 1)},
+		{"aria-disabled duplicated true then false", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" aria-disabled="true" aria-disabled="false">Añadir`, 1)},
+		{"aria-disabled duplicated false then true", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" aria-disabled="false" aria-disabled="true">Añadir`, 1)},
+		{"aria-disabled across line breaks", strings.Replace(page0, `class="update toAddProduct">Añadir`, "class=\"update toAddProduct\" aria-disabled\n=\ntrue>Añadir", 1)},
+		{"DISABLED upper case", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" DISABLED>Añadir`, 1)},
+		{"disabled with spaces and empty value", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" disabled = "">Añadir`, 1)},
+		{"duplicated class with disabled", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" class="disabled">Añadir`, 1)},
 		{"id on another element", strings.Replace(page0, `class="add-product-btn added-to-cart touchpin-product-cart" id="item-list-318410"`, `class="added-to-cart" id="item-list-318410"`, 1)},
 	}
 	for _, tc := range cases {
@@ -233,6 +245,36 @@ func TestSearchStockOnlyFromTheTilesOwnForm(t *testing.T) {
 			}
 			if !hits[1].Available || !hits[2].Available {
 				t.Fatalf("other tiles lost their stock: %+v", hits[1:])
+			}
+		})
+	}
+}
+
+// TestSearchStockEnabledControlVariants keeps equivalent markup of an enabled
+// control available, so the disabled cases above are told apart from it.
+func TestSearchStockEnabledControlVariants(t *testing.T) {
+	page0 := fixture(t, "search_page0.html")
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"archived markup", page0},
+		{"aria-disabled false", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" aria-disabled="false">Añadir`, 1)},
+		{"aria-disabled false with spaces", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" aria-disabled = false>Añadir`, 1)},
+		{"quoted value holding >", strings.Replace(page0, `class="update toAddProduct">Añadir`, `title="a>b" class="update toAddProduct">Añadir`, 1)},
+		{"single-quoted class", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class='update toAddProduct'>Añadir`, 1)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t, route{body: tc.body})
+			hits, err := f.client().Search("vinagre", 0, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, h := range hits {
+				if !h.Available {
+					t.Fatalf("tile %d reported unavailable: %+v", i, h)
+				}
 			}
 		})
 	}
