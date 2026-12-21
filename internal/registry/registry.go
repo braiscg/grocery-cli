@@ -138,7 +138,7 @@ var metas = []Meta{
 	{
 		Key: "eroski", Label: "Eroski", Country: "ES",
 		Langs: []string{"es"}, Backend: "html",
-		Caps: []string{"search", "batch", "cart-read"},
+		Caps: []string{"search", "batch"},
 		new: func(lang string, logf func(string, ...any)) store.Store {
 			return eroski.New("eroski", logf)
 		},

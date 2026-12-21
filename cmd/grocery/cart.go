@@ -38,11 +38,6 @@ func cmdLogin(args []string) error {
 	if err != nil {
 		return err
 	}
-	if lc, ok := st.(store.LoginChecker); ok {
-		if err := lc.LoginReady(); err != nil {
-			return err
-		}
-	}
 
 	switch a := st.(type) {
 	case store.PasswordAuth:
@@ -81,30 +76,6 @@ func cmdLogin(args []string) error {
 		return fmt.Errorf("store %q supports a cart but no known login method", st.Key())
 	}
 	fmt.Printf("Logged in to %s. The session is cached; the CLI never stores your password.\n", st.Key())
-	return nil
-}
-
-// cmdLogout removes the store's cached session from this computer.
-func cmdLogout(args []string) error {
-	fs, cf := newCommonFlags("logout")
-	parseFlags(fs, args)
-	_, st, err := carterFor(cf)
-	if err != nil {
-		return err
-	}
-	se, ok := st.(store.SessionEnder)
-	if !ok {
-		return fmt.Errorf("store %q has no logout in this CLI", st.Key())
-	}
-	removed, err := se.Logout()
-	if err != nil {
-		return err
-	}
-	if removed {
-		fmt.Printf("Local %s session removed from this computer.\n", st.Key())
-	} else {
-		fmt.Printf("No local %s session on this computer.\n", st.Key())
-	}
 	return nil
 }
 
@@ -186,10 +157,6 @@ func showCart(cf *common, cart *store.Cart) error {
 	}
 	sym := currencySymbol(cart.Currency)
 	for _, l := range cart.Lines {
-		if l.Price == 0 && l.LineTotal > 0 {
-			fmt.Printf("  [%s] %s — %s, line shows %s%s\n", l.ID, l.Name, fmtQty(l.Qty), centsStr(cents(l.LineTotal)), sym)
-			continue
-		}
 		fmt.Printf("  [%s] %s — %s × %s%s\n", l.ID, l.Name, fmtQty(l.Qty), centsStr(cents(l.Price)), sym)
 	}
 	fmt.Printf("  total: %s%s  (%s)\n", centsStr(cents(cart.Total)), sym, plural(cart.Count, "line", "lines"))

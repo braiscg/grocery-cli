@@ -1,77 +1,69 @@
-# Sesión y lectura de cesta (T5 y T6, entrega parcial)
+# Sesión y lectura de cesta (T5 y T6, base offline)
 
 Fecha: 21/12/2026. Issues: #6 (sesión) y #7 (cesta, solo lectura). Relacionado: #1.
 
-## Qué hace esta versión
+## Estado
 
-| Orden | Comportamiento |
-|---|---|
-| `login` | No inicia sesión. Explica que falta el protocolo de login y termina sin pedir correo ni contraseña. |
-| `cart get` | Con una sesión local, hace un único GET a `/es/mycart/?basketType=ALI` y lee la cesta. Sin sesión local, falla sin enviar nada. |
-| `cart get --json` | Lo mismo en JSON. Cada línea lleva `id`, `name`, `qty`, `price` y `lineTotal`. |
-| `logout` | Borra el fichero de sesión local. No envía nada a Eroski. |
-| `cart add`, `cart set`, `cart clear`, `usuals order` | Fallan antes de enviar nada. |
+Esta entrega no cambia la CLI ni el MCP. Para Eroski, `login`, `logout` y `cart` siguen respondiendo que la tienda no tiene cesta. Hoy no hay ninguna forma legítima de crear una sesión: el protocolo de login no se ha observado y la CLI no importa cookies del navegador. Por eso no se guarda ninguna sesión en disco, no se renuevan cookies y no se anuncia ninguna capacidad de cesta.
 
-Como `login` aún no existe y la CLI no importa cookies del navegador, hoy no se puede crear una sesión local. `cart get` contra la cuenta real queda preparado, pero no se puede usar hasta que exista el login.
+Lo que añade es el núcleo interno de lectura y clasificación de la cesta en `internal/eroski/cart.go`. Solo lo ejercitan tests con transporte local y fixtures sintéticas. Se conectará a la CLI cuando exista un login comprobado.
 
-## Cómo se clasifica la respuesta de la cesta
+## Qué hace el núcleo
+
+Hace un único GET a `/es/mycart/?basketType=ALI` por el control común de una petición por segundo, sin seguir redirecciones. Envía las cookies de sesión solo a `supermercado.eroski.es` y solo por HTTPS.
 
 | Respuesta | Resultado |
 |---|---|
-| 200 con el enlace de cierre de sesión del IdP en la cabecera y la estructura de la cesta | Cesta leída. Es la única señal que confirma una sesión válida. |
-| 200 con contador 0, total 0,00 y contenedor de líneas vacío | Cesta vacía. |
-| 200 sin el enlace de cierre de sesión | «La página no muestra una sesión iniciada». Nunca se da por cesta vacía. |
-| 200 con marcado distinto, o con más líneas declaradas que mostradas | Error de marcado. No hay paginación de líneas. |
-| 3xx hacia `areacliente.eroski.es/areacliente/es/nlrLogin` o hacia `/es/login/` | Sesión caducada. No se sigue la redirección. |
-| Otra 3xx | Error HTTP con el host y la ruta de destino, sin parámetros. |
-| 403, 429 o página de captcha | Parada. Ninguna petición más a Eroski en ese proceso y sin reintentos. |
-| Todas las cookies locales caducadas | Sesión caducada, sin enviar nada. |
+| 200 con la señal positiva y la estructura de la cesta | Cesta leída |
+| 200 con la señal positiva, contador 0, total 0,00 y contenedor de líneas vacío | Cesta vacía |
+| 200 sin la señal positiva | «La página no muestra una sesión iniciada». Nunca se toma por cesta vacía. |
+| 200 con dos bloques de sesión o dos enlaces de cierre en el bloque | Error de marcado (ambigüedad) |
+| 200 con marcado distinto o más líneas declaradas que mostradas | Error de marcado. No hay paginación de líneas. |
+| 3xx hacia `nlrLogin` del IdP o hacia `/es/login/` | Sesión caducada |
+| Otra 3xx, otro código no 2xx o fallo de transporte | Diagnóstico fijo, con el código HTTP como mucho |
+| 403, 429 o página de captcha | Parada. Ninguna petición más a Eroski en ese proceso, sin reintentos |
 
-Todas las peticiones pasan por el control común de una petición por segundo.
+**Señal positiva.** Debe haber exactamente un bloque `login-check` dentro del `<header>` hijo de `<body>`, con exactamente un enlace HTTPS a `areacliente.eroski.es/areacliente/es/logout`. Ni el enlace ni ninguno de sus antecesores puede estar oculto o inerte: atributos `hidden` o `inert`, `aria-hidden="true"`, estilo `display: none` o `visibility: hidden`, o clases `hidden`, `hide`, `d-none`, `visibility-none` o `sr-only`. Es la estructura que mostraban las tres páginas con sesión revisadas.
 
-## Sesión local
+**Diagnósticos.** Ningún error incluye la URL, la cabecera `Location`, el cuerpo, valores de cookies, IDs o nombres de producto, ni el texto del error de transporte de Go, que puede citar la cabecera `Location`.
 
-- Fichero: `%USERPROFILE%\.grocery\eroski-session.json` en Windows y `~/.grocery/eroski-session.json` en Linux y macOS. `GROCERY_CONFIG_DIR` cambia el directorio.
-- Contiene solo cookies, nunca la contraseña. Cada cookie se guarda con el host que la fijó (`supermercado.eroski.es` o `areacliente.eroski.es`) y solo se envía a ese host por HTTPS. El atributo `Domain` no amplía ese ámbito.
-- Se escribe de forma atómica: fichero temporal en el mismo directorio y renombrado.
-- En Linux y macOS el fichero tiene permisos 0600 en un directorio 0700, y la CLI rechaza un fichero que otros usuarios puedan leer o que sea un enlace. Windows no tiene esos permisos: el fichero queda protegido por la ACL del perfil del usuario, que por defecto solo da acceso al usuario, a SYSTEM y a los administradores.
-- Si Eroski renueva una cookie al leer la cesta, la CLI guarda el valor nuevo.
-- `logout` borra el fichero. No cierra la sesión en el servidor, porque nunca se observó la petición de cierre de sesión de la web. Para cerrarla también en Eroski, usa «Cerrar sesión» en el navegador.
+**Números.** Los importes deben tener la forma estricta `1.234,56`. Las cantidades admiten hasta cuatro cifras y, como mucho, tres decimales tras una coma. Cualquier otra forma, incluidas `NaN` e `Inf`, es error de marcado.
 
-## Órdenes en PowerShell
+**Importes por línea.** La captura solo tenía líneas de cantidad 1, en las que el importe mostrado es el precio unitario. Con cantidad 1 el núcleo guarda ese importe como precio unitario. Con otras cantidades solo guarda el importe mostrado, sin presentarlo como precio unitario ni como total de línea.
 
-Desde la carpeta donde esté `grocery.exe`:
+## Qué falta para el login
 
-```powershell
-.\grocery.exe --store eroski login
-.\grocery.exe --store eroski cart get
-.\grocery.exe --store eroski cart get --json
-.\grocery.exe --store eroski logout
-Test-Path "$env:USERPROFILE\.grocery\eroski-session.json"
+La revisión offline de las capturas depuradas solo encontró redirecciones GET de una sesión ya iniciada en el IdP. No hay formulario de login, ni la petición que envía las credenciales, ni atributos de cookies.
+
+Lo que se pide a Brais es **solo una transcripción estructural escrita por él en su equipo**, en texto, con este formato:
+
+```text
+1. GET  areacliente.eroski.es /areacliente/es/<ruta>   -> 200 (formulario)
+   formulario: método=<POST|GET>  acción=<host> <ruta sin parámetros>
+   campos: <nombre> (<tipo>), <nombre> (<tipo>), ...   ¿token oculto? sí/no  ¿captcha? sí/no
+2. POST <host> <ruta sin parámetros>  Content-Type=<tipo>  campos: <nombres>   -> <código>
+3. <método> <host> <ruta sin parámetros>   -> <código>
+   ...
+cookies fijadas: <host>: <nombre> Domain=<...> Path=<...> Secure=<sí/no> HttpOnly=<sí/no> caducidad=<sesión|Max-Age|Expires>
 ```
 
-Resultado esperado hoy:
+Reglas de la transcripción:
 
-1. `login` termina con `error: eroski: login is not implemented yet…` y no pide ningún dato.
-2. `cart get` y `cart get --json` terminan con `error: not logged in; run grocery --store eroski login first`.
-3. `logout` responde `No local eroski session on this computer.`
-4. `Test-Path` devuelve `False`.
+- Métodos, hosts y rutas fijas. Sin parámetros de consulta ni fragmentos, y sin tramos de ruta que cambien por sesión, como `;jsessionid=`.
+- Nombres de campos y atributos de cookies, nunca sus valores.
+- No enviar HAR, capturas de pantalla, cabeceras copiadas, URLs completas ni adjuntos.
+- No incluir usuario, contraseña, cookies, tokens, tickets, nombre, dirección ni contenido de la cesta.
 
-No pegues en issues ni en PRs la salida de `cart get` de tu cuenta real: contiene tus productos.
+También ayudarían, con el mismo formato: qué responde `GET /es/mycart/?basketType=ALI` sin sesión y con sesión caducada (solo código y host y ruta de destino), si existe una ruta de cierre de sesión que no sea el enlace de la cabecera, cómo se ve la cesta vacía (solo nombres de clases) y si, con cantidad mayor que 1, el importe de la línea es por unidad o por línea.
 
-## Qué falta para un login usable
+## Pendiente antes de conectar la CLI
 
-Las capturas revisadas solo contienen la cadena de redirecciones de una sesión ya iniciada en el IdP: `nlrLogin` en `areacliente.eroski.es` (302) → `/es/sso/logincallback/` con `ticket`, `sessid` y `flgSyncModificacion` (301) → `/es/login/delivery/` (302) → destino. No contienen el formulario de login, la petición que envía las credenciales ni las cabeceras `Set-Cookie`. Para implementar `login` sin inventar el protocolo hace falta una captura en ventana privada desde `/es/login/delivery/` hasta volver a la tienda que conserve:
-
-1. La respuesta 200 de `areacliente.eroski.es` con el formulario: `action`, método, nombres de los campos y si hay token oculto, CSRF o captcha.
-2. La petición que envía usuario y contraseña: método, URL sin parámetros, `Content-Type` y nombres de campos con los valores sustituidos.
-3. La cadena de respuestas hasta `logincallback` y la vuelta a la tienda.
-4. De cada `Set-Cookie` de los dos hosts, solo el nombre, `Domain`, `Path`, `Secure`, `HttpOnly` y `Expires` o `Max-Age`, sin valores.
-
-También ayudaría saber qué responde `GET /es/mycart/?basketType=ALI` sin sesión y con sesión caducada (estado y `Location`), cómo es la página de una cesta vacía y si el importe de una línea con cantidad mayor que 1 es por unidad o por línea.
+- Login con la entrada oculta de la contraseña, conforme a la transcripción.
+- Almacenamiento de la sesión con privacidad verificable en Windows y en Unix, incluido el directorio. Hoy no hay ninguno.
+- Coordinar la lectura y el cierre de sesión entre procesos, para que una lectura en curso no vuelva a escribir cookies tras un `logout`.
+- `logout` que borre el estado y, si se observa la ruta, revoque la sesión en el servidor.
 
 ## Límites de la validación
 
-- Todo se ha probado con transporte local y fixtures sintéticas. Ninguna petición ha ido a Eroski ni al IdP, y no se ha usado ninguna credencial.
-- La estructura de la cesta sale de una sola captura con dos líneas de cantidad 1. La cesta vacía, las cantidades mayores que 1, los productos a peso y las cestas con más de una página de líneas no se han observado.
-- La respuesta a una sesión caducada se deduce de las redirecciones observadas con una sesión del IdP ya iniciada. No se ha visto una sesión caducada real.
+- Ninguna petición ha ido a Eroski ni al IdP, y no se ha usado ninguna credencial.
+- La estructura de la cesta sale de una sola captura con dos líneas de cantidad 1. No se han observado la cesta vacía, las cantidades mayores que 1, los productos a peso, la paginación de líneas ni una sesión caducada real.

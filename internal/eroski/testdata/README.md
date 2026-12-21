@@ -18,10 +18,10 @@ Las variantes de marcado cambiado, oferta y stock se generan en `eroski_test.go`
 
 `cart_two_lines.html` y `cart_empty.html` son sintéticos, escritos a mano. No copian ninguna captura ni página de Eroski y no contienen datos de ninguna cuenta. Reproducen solo la estructura que se observó, de forma offline, en una captura depurada de la cesta con sesión iniciada:
 
-- el enlace de cierre de sesión a `areacliente.eroski.es/areacliente/es/logout` dentro del bloque `login-check` de la cabecera;
+- un único bloque `login-check` dentro del `<header>` hijo de `<body>`, con un único enlace de cierre de sesión a `areacliente.eroski.es/areacliente/es/logout`, sin nada oculto ni inerte;
 - la zona `basketTotalPriceZone`, con el contador `shopping-carts-lines` y el total en `shopping-cart-mobile`;
 - el contenedor `shopping-cart-content` y, por línea, `shopping-cart-item` con el bloque `item-basket-<ID>`, la caja `quantity`, el párrafo de nombre en `product-description`, el importe en `product-price-cart` y el enlace `remove-item-shopping-btn` con `data-productid` y `data-current-quantity`.
 
-Los IDs, nombres e importes son inventados. La captura solo tenía líneas con cantidad 1. La línea con cantidad 3 de `cart_two_lines.html` sirve para comprobar que no se afirma un precio unitario cuando no se sabe si el importe es por unidad o por línea.
+Los IDs, nombres e importes son inventados. La captura solo tenía líneas con cantidad 1. La línea con cantidad 3 de `cart_two_lines.html` sirve para comprobar que el importe mostrado no se presenta como precio unitario ni como total de línea cuando no se sabe cuál de los dos es.
 
 `cart_empty.html` es una suposición: no hay captura de una cesta vacía. Si la página real no tiene el contenedor de líneas, el analizador falla en lugar de dar la cesta por vacía.

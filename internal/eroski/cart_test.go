@@ -1,11 +1,8 @@
 package eroski
 
 import (
-	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
-	"runtime"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -13,55 +10,35 @@ import (
 	"github.com/jgalea/grocery-cli/internal/store"
 )
 
-// shopSecret and ssoSecret are fake cookie values. No error, output or other
-// host may ever see them.
-const (
-	shopSecret = "shop-cookie-value-ficticio"
-	ssoSecret  = "sso-cookie-value-ficticio"
-)
+// shopSecret is a fake cookie value. No diagnostic may ever contain it.
+const shopSecret = "shop-cookie-value-ficticio"
 
-// withSession gives the fake client a session file in a temporary directory.
-func withSession(t *testing.T, f *fakeEroski, cookies ...savedCookie) *Client {
+func testSession() *shopSession {
+	return &shopSession{cookies: []*http.Cookie{{Name: "JSESSIONID", Value: shopSecret}}}
+}
+
+func readWith(t *testing.T, routes ...route) (*cartSnapshot, *fakeEroski, error) {
 	t.Helper()
-	c := f.client()
-	c.sessionPath = filepath.Join(t.TempDir(), "cfg", sessionFileName)
-	if cookies == nil {
-		cookies = []savedCookie{
-			{Name: "JSESSIONID", Value: shopSecret, Host: host, Path: "/"},
-			{Name: "CASTGC", Value: ssoSecret, Host: ssoHost, Path: "/"},
+	f := newFake(t, routes...)
+	cart, err := f.client().readCart(testSession())
+	return cart, f, err
+}
+
+// fixedDiagnostic fails if err quotes anything an answer could control.
+func fixedDiagnostic(t *testing.T, err error, forbidden ...string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("no error")
+	}
+	for _, s := range append(forbidden, shopSecret, "http://", "https://", "?", "Location") {
+		if strings.Contains(err.Error(), s) {
+			t.Fatalf("diagnostic %q contains %q", err, s)
 		}
 	}
-	jar := &cookieJar{now: time.Now, cookies: cookies}
-	if err := c.saveSession(jar); err != nil {
-		t.Fatal(err)
-	}
-	return c
 }
 
-func readSession(t *testing.T, c *Client) savedSession {
-	t.Helper()
-	b, err := os.ReadFile(c.sessionPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var s savedSession
-	if err := json.Unmarshal(b, &s); err != nil {
-		t.Fatal(err)
-	}
-	return s
-}
-
-func noSecrets(t *testing.T, err error) {
-	t.Helper()
-	if err != nil && (strings.Contains(err.Error(), shopSecret) || strings.Contains(err.Error(), ssoSecret)) {
-		t.Fatalf("error leaks a cookie value: %v", err)
-	}
-}
-
-func TestCartGetReadsLines(t *testing.T) {
-	f := newFake(t, route{body: fixture(t, "cart_two_lines.html")})
-	c := withSession(t, f)
-	cart, err := c.CartGet()
+func TestReadCartLines(t *testing.T) {
+	cart, f, err := readWith(t, route{body: fixture(t, "cart_two_lines.html")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,15 +47,15 @@ func TestCartGetReadsLines(t *testing.T) {
 		t.Fatalf("request = %s %s", r.Method, r.URL)
 	}
 	if got := r.Header.Get("Cookie"); got != "JSESSIONID="+shopSecret {
-		t.Fatalf("Cookie header = %q, want only the shop cookie", got)
+		t.Fatalf("Cookie header = %q", got)
 	}
-	want := []store.CartLine{
-		{ID: "9000001", Name: "Garbanzo cocido ficticio 400 g", Qty: 1, Price: 1.35, LineTotal: 1.35},
-		// Quantity 3: the amount shown may be per unit or per line, so no
-		// unit price is claimed.
-		{ID: "900002", Name: "Pan de molde ficticio 450 g", Qty: 3, Price: 0, LineTotal: 2.75},
+	want := []cartLine{
+		{ID: "9000001", Name: "Garbanzo cocido ficticio 400 g", Qty: 1, ShownAmount: 1.35, UnitPrice: 1.35},
+		// Quantity 3: the amount may be per unit or per line, so it is
+		// neither a unit price nor a line total.
+		{ID: "900002", Name: "Pan de molde ficticio 450 g", Qty: 3, ShownAmount: 2.75},
 	}
-	if cart.Count != 2 || cart.Total != 4.10 || cart.Currency != "EUR" || len(cart.Lines) != 2 {
+	if cart.Count != 2 || cart.Total != 4.10 || len(cart.Lines) != 2 {
 		t.Fatalf("cart = %+v", cart)
 	}
 	for i, w := range want {
@@ -88,9 +65,8 @@ func TestCartGetReadsLines(t *testing.T) {
 	}
 }
 
-func TestCartGetEmpty(t *testing.T) {
-	f := newFake(t, route{body: fixture(t, "cart_empty.html")})
-	cart, err := withSession(t, f).CartGet()
+func TestReadCartEmpty(t *testing.T) {
+	cart, _, err := readWith(t, route{body: fixture(t, "cart_empty.html")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,58 +75,104 @@ func TestCartGetEmpty(t *testing.T) {
 	}
 }
 
-// Without the positive signal the page is neither a cart nor an empty cart.
-func TestCartGetNeedsTheLogoutLink(t *testing.T) {
+const fixtureLogout = "https://areacliente.eroski.es/areacliente/es/logout?service=ficticio"
+
+// Without the signal as observed, the page is neither a cart nor empty.
+func TestReadCartNeedsTheVisibleHeaderLogout(t *testing.T) {
 	page := fixture(t, "cart_empty.html")
-	logout := "https://areacliente.eroski.es/areacliente/es/logout?service=ficticio"
+	link := `<a class="checkinout-button online-orders" href="` + fixtureLogout + `">Cerrar sesión</a>`
 	cases := map[string]string{
-		"no logout link":           strings.ReplaceAll(page, logout, "https://areacliente.eroski.es/areacliente/es/nlrLogin"),
-		"logout on another host":   strings.ReplaceAll(page, logout, "https://areacliente.example.com/areacliente/es/logout"),
-		"logout over plain http":   strings.ReplaceAll(page, logout, "http://areacliente.eroski.es/areacliente/es/logout"),
-		"logout outside the block": strings.ReplaceAll(page, `class="login-check"`, `class="user-bar"`),
-		"logout only in a comment": strings.ReplaceAll(page, `<a class="checkinout-button online-orders" href="`+logout+`">Cerrar sesión</a>`, `<!-- <a href="`+logout+`">x</a> -->`),
+		"no logout link":         strings.ReplaceAll(page, fixtureLogout, "https://areacliente.eroski.es/areacliente/es/nlrLogin"),
+		"logout on another host": strings.ReplaceAll(page, fixtureLogout, "https://areacliente.example.com/areacliente/es/logout"),
+		"logout over plain http": strings.ReplaceAll(page, fixtureLogout, "http://areacliente.eroski.es/areacliente/es/logout"),
+		"no login-check block":   strings.ReplaceAll(page, `class="login-check"`, `class="user-bar"`),
+		"logout only in comment": strings.ReplaceAll(page, link, `<!-- `+link+` -->`),
+		"block outside header":   strings.Replace(strings.Replace(page, "<header>", "<div>", 1), "</header>", "</div>", 1),
+		"header not under body":  strings.Replace(strings.Replace(page, "<header>", "<main><header>", 1), "</header>", "</header></main>", 1),
+		"hidden link":            strings.ReplaceAll(page, `<a class="checkinout-button`, `<a hidden class="checkinout-button`),
+		"inert ancestor":         strings.ReplaceAll(page, `<div class="checkout">`, `<div class="checkout" inert>`),
+		"aria-hidden ancestor":   strings.ReplaceAll(page, `<div class="checkout">`, `<div class="checkout" aria-hidden="true">`),
+		"display none":           strings.ReplaceAll(page, `<div class="checkout">`, `<div class="checkout" style="DISPLAY: none">`),
+		"visibility-none class":  strings.ReplaceAll(page, `<div class="checkout">`, `<div class="checkout visibility-none">`),
+		"inside a template":      strings.ReplaceAll(page, link, `<template>`+link+`</template>`),
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
-			f := newFake(t, route{body: body})
-			cart, err := withSession(t, f).CartGet()
-			if !errors.Is(err, ErrSessionUnconfirmed) || cart != nil {
-				t.Fatalf("cart = %+v, err = %v; want ErrSessionUnconfirmed", cart, err)
+			if body == page {
+				t.Fatal("variant did not change the page")
+			}
+			cart, _, err := readWith(t, route{body: body})
+			if !errors.Is(err, errSessionUnconfirmed) || cart != nil {
+				t.Fatalf("cart = %+v, err = %v; want errSessionUnconfirmed", cart, err)
 			}
 		})
 	}
 }
 
-func TestCartGetSessionExpired(t *testing.T) {
+// Two blocks or two links are ambiguous: an error, not a guess.
+func TestReadCartAmbiguousSignal(t *testing.T) {
+	page := fixture(t, "cart_empty.html")
+	link := `<li><a class="checkinout-button online-orders" href="` + fixtureLogout + `">Cerrar sesión</a></li>`
+	cases := map[string]string{
+		"two logout links": strings.Replace(page, link, link+link, 1),
+		"two blocks":       strings.Replace(page, "</header>", `<div class="login-check"></div></header>`, 1),
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			if body == page {
+				t.Fatal("variant did not change the page")
+			}
+			cart, _, err := readWith(t, route{body: body})
+			if !errors.Is(err, ErrMarkupChanged) || cart != nil {
+				t.Fatalf("cart = %+v, err = %v; want ErrMarkupChanged", cart, err)
+			}
+		})
+	}
+}
+
+func TestReadCartSessionExpired(t *testing.T) {
 	for _, loc := range []string{
 		"https://areacliente.eroski.es/areacliente/es/nlrLogin?fromApp=x&fromUrl=y",
 		"/es/login/delivery/",
 	} {
-		f := newFake(t, route{status: 302, location: loc})
-		_, err := withSession(t, f).CartGet()
-		if !errors.Is(err, ErrSessionExpired) {
-			t.Fatalf("redirect to %s: err = %v, want ErrSessionExpired", loc, err)
+		_, f, err := readWith(t, route{status: 302, location: loc})
+		if !errors.Is(err, errSessionExpired) {
+			t.Fatalf("redirect to %s: err = %v", loc, err)
 		}
+		fixedDiagnostic(t, err, "nlrLogin", "fromApp", "delivery")
 		if len(f.requests) != 1 {
 			t.Fatalf("redirect followed: %d requests", len(f.requests))
 		}
 	}
 }
 
-// Any other redirect is reported without its query, which may carry a ticket.
-func TestCartGetOtherRedirect(t *testing.T) {
-	f := newFake(t, route{status: 302, location: "https://supermercado.eroski.es/es/sso/logincallback/?ticket=ST-secret&sessid=abc"})
-	_, err := withSession(t, f).CartGet()
-	var he *HTTPError
-	if !errors.As(err, &he) || errors.Is(err, ErrSessionExpired) {
-		t.Fatalf("err = %v, want a plain HTTPError", err)
+// Other redirects, server errors and a Location the client cannot parse all
+// end in fixed diagnostics: no target, path, ticket or body.
+func TestReadCartFixedDiagnostics(t *testing.T) {
+	cases := map[string]struct {
+		rt        route
+		forbidden []string
+	}{
+		"redirect elsewhere": {route{status: 302, location: "https://supermercado.eroski.es/es/sso/logincallback/;jsessionid=abc?ticket=ST-secret"}, []string{"logincallback", "jsessionid", "ST-secret"}},
+		"unparseable target": {route{status: 302, location: "http://[::1%zz/ST-secret"}, []string{"ST-secret", "::1"}},
+		"server error":       {route{status: 500, body: "<html>" + shopSecret + " ST-secret</html>"}, []string{"ST-secret"}},
+		"not found":          {route{status: 404, body: "/es/private/ST-secret"}, []string{"ST-secret"}},
 	}
-	if he.Location != host+"/es/sso/logincallback/" || strings.Contains(err.Error(), "ST-secret") || strings.Contains(err.Error(), "sessid") {
-		t.Fatalf("err = %v", err)
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			cart, f, err := readWith(t, tc.rt)
+			if cart != nil || errors.Is(err, errSessionExpired) {
+				t.Fatalf("cart = %+v, err = %v", cart, err)
+			}
+			fixedDiagnostic(t, err, tc.forbidden...)
+			if len(f.requests) != 1 {
+				t.Fatalf("%d requests, want 1", len(f.requests))
+			}
+		})
 	}
 }
 
-func TestCartGetStopsOnBlock(t *testing.T) {
+func TestReadCartStopsOnBlock(t *testing.T) {
 	for name, rt := range map[string]route{
 		"403":     {status: 403},
 		"429":     {status: 429},
@@ -158,11 +180,17 @@ func TestCartGetStopsOnBlock(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFake(t, rt)
-			c := withSession(t, f)
+			c := f.client()
 			for range 2 {
-				if _, err := c.CartGet(); !errors.Is(err, store.ErrBlocked) {
+				_, err := c.readCart(testSession())
+				if !errors.Is(err, store.ErrBlocked) {
 					t.Fatalf("err = %v, want ErrBlocked", err)
 				}
+				fixedDiagnostic(t, err)
+			}
+			// Search shares the gate: no other Eroski request goes out either.
+			if _, err := c.Search("leche", 0, false); !errors.Is(err, store.ErrBlocked) {
+				t.Fatalf("search after block: %v", err)
 			}
 			if len(f.requests) != 1 {
 				t.Fatalf("%d requests, want 1 and no retry", len(f.requests))
@@ -171,250 +199,115 @@ func TestCartGetStopsOnBlock(t *testing.T) {
 	}
 }
 
-func TestCartGetServerError(t *testing.T) {
-	f := newFake(t, route{status: 500, body: "<html>" + shopSecret + "</html>"})
-	_, err := withSession(t, f).CartGet()
-	var he *HTTPError
-	if !errors.As(err, &he) || he.Status != 500 {
-		t.Fatalf("err = %v, want HTTP 500", err)
-	}
-	noSecrets(t, err)
-}
-
-func TestCartGetMarkupChanged(t *testing.T) {
+func TestReadCartMarkupChanged(t *testing.T) {
 	page := fixture(t, "cart_two_lines.html")
 	cases := map[string]string{
-		"more lines than shown": strings.Replace(page, `<span class="shopping-carts-lines">2</span>`, `<span class="shopping-carts-lines">30</span>`, 1),
-		"counter not a number":  strings.Replace(page, `<span class="shopping-carts-lines">2</span>`, `<span class="shopping-carts-lines">dos</span>`, 1),
-		"no line container":     strings.Replace(page, `class="shopping-cart-content"`, `class="other"`, 1),
-		"no total zone":         strings.Replace(page, `id="basketTotalPriceZone"`, `id="otherZone"`, 1),
-		"ids disagree":          strings.Replace(page, `data-productid="900002"`, `data-productid="900003"`, 1),
-		"quantities disagree":   strings.Replace(page, `data-current-quantity="3"`, `data-current-quantity="2"`, 1),
-		"duplicate product":     strings.ReplaceAll(page, "900002", "9000001"),
-		"no name":               strings.Replace(page, `<p>Garbanzo cocido ficticio 400 g</p>`, `<p> </p>`, 1),
-		"price without cents":   strings.Replace(page, `<span>1,35</span>`, `<span>1</span>`, 1),
-		"zero quantity":         strings.ReplaceAll(page, `"3"`, `"0"`),
-		"line outside container": strings.Replace(page, `</div>
-</div></div></div>`, `</div>
-<div class="row shopping-cart-item"></div></div></div></div>`, 1),
+		"more lines than shown":  strings.Replace(page, `<span class="shopping-carts-lines">2</span>`, `<span class="shopping-carts-lines">30</span>`, 1),
+		"counter not a number":   strings.Replace(page, `<span class="shopping-carts-lines">2</span>`, `<span class="shopping-carts-lines">dos</span>`, 1),
+		"no line container":      strings.Replace(page, `class="shopping-cart-content"`, `class="other"`, 1),
+		"no total zone":          strings.Replace(page, `id="basketTotalPriceZone"`, `id="otherZone"`, 1),
+		"ids disagree":           strings.Replace(page, `data-productid="900002"`, `data-productid="900003"`, 1),
+		"quantities disagree":    strings.Replace(page, `data-current-quantity="3"`, `data-current-quantity="2"`, 1),
+		"duplicate product":      strings.ReplaceAll(page, "900002", "9000001"),
+		"no name":                strings.Replace(page, `<p>Garbanzo cocido ficticio 400 g</p>`, `<p> </p>`, 1),
+		"price without cents":    strings.Replace(page, `<span>1,35</span>`, `<span>1</span>`, 1),
+		"zero quantity":          strings.ReplaceAll(page, `"3"`, `"0"`),
+		"NaN quantity":           strings.ReplaceAll(page, `"3"`, `"NaN"`),
+		"Inf quantity":           strings.ReplaceAll(page, `"3"`, `"Inf"`),
+		"dotted quantity":        strings.ReplaceAll(page, `"3"`, `"1.000"`),
+		"negative quantity":      strings.ReplaceAll(page, `"3"`, `"-3"`),
+		"loose thousands":        strings.Replace(page, `<span>2,75</span>`, `<span>2.7.5,00</span>`, 1),
+		"amount with sign":       strings.Replace(page, `<span>2,75</span>`, `<span>+2,75</span>`, 1),
+		"amount leading zeros":   strings.Replace(page, `<span>2,75</span>`, `<span>002,75</span>`, 1),
+		"total malformed":        strings.Replace(page, `<span class="shopping-cart-mobile"><span class="price"><span>4,10</span>`, `<span class="shopping-cart-mobile"><span class="price"><span>4,1</span>`, 1),
+		"line outside container": strings.Replace(page, "</div>\n</div></div></div>", "</div>\n<div class=\"row shopping-cart-item\"></div></div></div></div>", 1),
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
 			if body == page {
 				t.Fatal("variant did not change the page")
 			}
-			f := newFake(t, route{body: body})
-			cart, err := withSession(t, f).CartGet()
+			cart, _, err := readWith(t, route{body: body})
 			if !errors.Is(err, ErrMarkupChanged) || cart != nil {
 				t.Fatalf("cart = %+v, err = %v; want ErrMarkupChanged", cart, err)
 			}
+			fixedDiagnostic(t, err, "900002", "9000001", "Garbanzo")
 		})
 	}
 }
 
-func TestCartGetWithoutSessionMakesNoRequest(t *testing.T) {
-	f := newFake(t)
-	c := f.client()
-	c.sessionPath = filepath.Join(t.TempDir(), sessionFileName)
-	if c.LoggedIn() {
-		t.Fatal("LoggedIn without a file")
-	}
-	if _, err := c.CartGet(); !errors.Is(err, ErrNotLoggedIn) {
-		t.Fatalf("err = %v, want ErrNotLoggedIn", err)
-	}
-
-	expired := withSession(t, f, savedCookie{Name: "JSESSIONID", Value: shopSecret, Host: host, Path: "/", Expires: time.Now().Add(-time.Minute)})
-	if _, err := expired.CartGet(); !errors.Is(err, ErrSessionExpired) {
-		t.Fatalf("err = %v, want ErrSessionExpired", err)
-	}
-	if len(f.requests) != 0 {
-		t.Fatalf("%d requests without a usable session", len(f.requests))
-	}
-}
-
-// Writes fail before the network and leave the session untouched.
-func TestCartWritesAreDisabled(t *testing.T) {
-	f := newFake(t)
-	c := withSession(t, f)
-	before, _ := os.ReadFile(c.sessionPath)
-	var _ store.Carter = c
-	calls := map[string]func() (*store.Cart, error){
-		"add":   func() (*store.Cart, error) { return c.CartAdd("9000001", 1) },
-		"set":   func() (*store.Cart, error) { return c.CartSet("9000001", 0) },
-		"clear": c.CartClear,
-	}
-	for name, call := range calls {
-		if cart, err := call(); !errors.Is(err, ErrCartWriteDisabled) || cart != nil {
-			t.Fatalf("%s: cart = %v, err = %v", name, cart, err)
+func TestStrictNumbers(t *testing.T) {
+	good := map[string]float64{"0,00": 0, "1,35": 1.35, "1.234,56": 1234.56, "12.345.678,90": 12345678.90}
+	for s, want := range good {
+		if v, err := strictNumber(s, cartAmountRe); err != nil || v != want {
+			t.Errorf("amount %q = %v, %v", s, v, err)
 		}
 	}
-	after, _ := os.ReadFile(c.sessionPath)
-	if len(f.requests) != 0 || string(before) != string(after) {
-		t.Fatalf("writes made %d requests or changed the session", len(f.requests))
-	}
-}
-
-func TestCartGetKeepsRotatedCookies(t *testing.T) {
-	f := newFake(t, route{
-		body: fixture(t, "cart_empty.html"),
-		setCookie: []string{
-			"JSESSIONID=rotated-value; Path=/; Secure; HttpOnly",
-			"tracker=x; Domain=.example.com; Path=/",
-			"gone=; Path=/; Max-Age=0",
-		},
-	})
-	c := withSession(t, f,
-		savedCookie{Name: "JSESSIONID", Value: shopSecret, Host: host, Path: "/"},
-		savedCookie{Name: "gone", Value: "old", Host: host, Path: "/"},
-	)
-	if _, err := c.CartGet(); err != nil {
-		t.Fatal(err)
-	}
-	s := readSession(t, c)
-	got := map[string]string{}
-	for _, ck := range s.Cookies {
-		if ck.Host != host {
-			t.Fatalf("cookie for %s kept", ck.Host)
+	for _, s := range []string{"", "1", "1,3", "1,355", "1234,56", "1.23,45", ".,45", "NaN", "Inf", "-1,00", " 1,00", "1,00€"} {
+		if _, err := strictNumber(s, cartAmountRe); err == nil {
+			t.Errorf("amount %q accepted", s)
 		}
-		got[ck.Name] = ck.Value
 	}
-	// tracker's Domain does not widen it; it stays a shop-host cookie.
-	if len(got) != 2 || got["JSESSIONID"] != "rotated-value" || got["tracker"] != "x" {
-		t.Fatalf("cookies after rotation = %v", got)
-	}
-	assertPrivate(t, c.sessionPath)
-}
-
-func assertPrivate(t *testing.T, path string) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		return
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("%s mode = %v, want 0600", path, info.Mode().Perm())
-	}
-	dir, _ := os.Stat(filepath.Dir(path))
-	if dir.Mode().Perm() != 0o700 {
-		t.Fatalf("session dir mode = %v, want 0700", dir.Mode().Perm())
+	for _, s := range []string{"NaN", "Inf", "+1", "1.5", "1e3", "12345", "1,2345", ""} {
+		if _, err := strictNumber(s, cartQtyRe); err == nil {
+			t.Errorf("quantity %q accepted", s)
+		}
 	}
 }
 
-func TestSessionFileIsPrivate(t *testing.T) {
-	f := newFake(t)
-	c := withSession(t, f)
-	assertPrivate(t, c.sessionPath)
-	b, _ := os.ReadFile(c.sessionPath)
-	if strings.Contains(strings.ToLower(string(b)), "password") {
-		t.Fatal("session file mentions a password")
-	}
-	if runtime.GOOS == "windows" {
-		t.Skip("no Unix mode bits")
-	}
-	if err := os.Chmod(c.sessionPath, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, err := c.CartGet()
-	if err == nil || !strings.Contains(err.Error(), "accessible to other users") {
-		t.Fatalf("err = %v, want refusal of a readable file", err)
-	}
-	noSecrets(t, err)
-
-	link := filepath.Join(t.TempDir(), sessionFileName)
-	if err := os.Symlink(c.sessionPath, link); err != nil {
-		t.Skip(err)
-	}
-	c.sessionPath = link
-	if _, err := c.CartGet(); err == nil || !strings.Contains(err.Error(), "not a regular file") {
-		t.Fatalf("err = %v, want refusal of a symlink", err)
-	}
-	if len(f.requests) != 0 {
-		t.Fatalf("%d requests with a refused file", len(f.requests))
-	}
-}
-
-func TestSessionFileCorrupt(t *testing.T) {
-	f := newFake(t)
-	c := withSession(t, f)
-	if err := os.WriteFile(c.sessionPath, []byte(`{"version":1,"cookies":[{"value":"`+shopSecret), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, err := c.CartGet()
-	if err == nil || errors.Is(err, ErrNotLoggedIn) {
-		t.Fatalf("err = %v", err)
-	}
-	noSecrets(t, err)
-}
-
-func TestLogoutRemovesTheSession(t *testing.T) {
-	f := newFake(t)
-	c := withSession(t, f)
-	if !c.LoggedIn() {
-		t.Fatal("not LoggedIn with a session file")
-	}
-	if removed, err := c.Logout(); err != nil || !removed {
-		t.Fatalf("Logout = %v, %v", removed, err)
-	}
-	if _, err := os.Stat(c.sessionPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("session file still there: %v", err)
-	}
-	if removed, err := c.Logout(); err != nil || removed {
-		t.Fatalf("second Logout = %v, %v", removed, err)
-	}
-	if _, err := c.CartGet(); !errors.Is(err, ErrNotLoggedIn) {
-		t.Fatalf("err after logout = %v", err)
-	}
-	if len(f.requests) != 0 {
-		t.Fatalf("logout made %d requests", len(f.requests))
-	}
-}
-
-func TestLoginIsNotAvailable(t *testing.T) {
+func TestReadCartWithoutCookiesMakesNoRequest(t *testing.T) {
 	f := newFake(t)
 	c := f.client()
-	var _ store.LoginChecker = c
-	if _, ok := any(c).(store.PasswordAuth); ok {
-		t.Fatal("Eroski must not offer password login before its protocol is known")
+	for _, s := range []*shopSession{nil, {}} {
+		if _, err := c.readCart(s); !errors.Is(err, errSessionExpired) {
+			t.Fatalf("err = %v", err)
+		}
 	}
-	if _, ok := any(c).(store.CookieAuth); ok {
-		t.Fatal("Eroski must not import browser cookies")
-	}
-	if err := c.LoginReady(); !errors.Is(err, ErrLoginUnavailable) {
-		t.Fatalf("LoginReady = %v", err)
+	if len(f.requests) != 0 {
+		t.Fatalf("%d requests without cookies", len(f.requests))
 	}
 }
 
-func TestCartGetOneRequestPerSecond(t *testing.T) {
+// The cookies go only to the shop host, over HTTPS.
+func TestShopSessionScope(t *testing.T) {
+	for _, u := range []string{
+		"http://supermercado.eroski.es/es/mycart/",
+		"https://areacliente.eroski.es/areacliente/es/nlrLogin",
+		"https://supermercado.eroski.es.example.com/",
+	} {
+		req, _ := http.NewRequest(http.MethodGet, u, nil)
+		testSession().attach(req)
+		if req.Header.Get("Cookie") != "" {
+			t.Errorf("cookie sent to %s", u)
+		}
+	}
+}
+
+// Nothing in this increment can create a session or write to a cart: the
+// adapter is not a Carter and has no login.
+func TestNoCartOrLoginSurface(t *testing.T) {
+	var st store.Store = New("eroski", nil)
+	for name, ok := range map[string]bool{
+		"Carter":       func() bool { _, ok := st.(store.Carter); return ok }(),
+		"PasswordAuth": func() bool { _, ok := st.(store.PasswordAuth); return ok }(),
+		"CookieAuth":   func() bool { _, ok := st.(store.CookieAuth); return ok }(),
+	} {
+		if ok {
+			t.Errorf("eroski implements %s", name)
+		}
+	}
+}
+
+func TestReadCartOneRequestPerSecond(t *testing.T) {
 	page := fixture(t, "cart_empty.html")
 	f := newFake(t, route{body: page}, route{body: page})
-	c := withSession(t, f)
+	c := f.client()
 	for range 2 {
-		if _, err := c.CartGet(); err != nil {
+		if _, err := c.readCart(testSession()); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if f.slept != time.Second {
 		t.Fatalf("slept %v between two cart reads, want 1s", f.slept)
-	}
-}
-
-func TestCookieJarScope(t *testing.T) {
-	cases := []struct {
-		reqPath, cookiePath string
-		match               bool
-	}{
-		{"/es/mycart/", "/", true},
-		{"/es/mycart/", "/es", true},
-		{"/es/mycart/", "/es/mycart/", true},
-		{"/esx/", "/es", false},
-		{"/", "/es", false},
-	}
-	for _, tc := range cases {
-		if got := pathMatch(tc.reqPath, tc.cookiePath); got != tc.match {
-			t.Errorf("pathMatch(%q, %q) = %v", tc.reqPath, tc.cookiePath, got)
-		}
 	}
 }
