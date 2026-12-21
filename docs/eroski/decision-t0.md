@@ -54,9 +54,9 @@ Esta prueba cerraría el segundo criterio de #1. No se ha ejecutado ni está aut
 ### 5.1 Requisitos previos
 
 - Un artículo elegido por Brais, de una sola unidad, que **no** esté en la cesta al empezar.
-- Un techo en EUR para ese artículo, fijado por Brais.
-- Aprobación explícita de Brais en #1 sobre el plan concreto de la sección 5.3, ya relleno. Aprobar la idea general no basta.
-- Una sola sesión abierta por Brais con su login normal. La prueba empieza y termina en ella.
+- Un precio y un techo en EUR para ese artículo, fijados por Brais en el plan.
+- Confirmación explícita de Brais sobre el plan completo de la sección 5.3, ya relleno, registrada de forma trazable según las reglas del proyecto. Aprobar la idea general no basta. Lo registrado solo contiene evidencia saneada: nunca la cesta inicial real.
+- Una sola sesión abierta por Brais con su login normal, con los pasos que el sitio le pida. La prueba empieza y termina en ella.
 - Fuera de checkout en todo momento. Sin pedidos, pagos, franjas u horarios de entrega, cupones ni cambios en pedidos.
 - Ninguna mutación se repite. Si una acción no se puede verificar, no se repite.
 
@@ -64,16 +64,16 @@ Esta prueba cerraría el segundo criterio de #1. No se ha ejecutado ni está aut
 
 | Paso | Acción | Comprobación | Si falla |
 |---|---|---|---|
-| 1 | Brais abre la cesta y lee con el complemento. | Estado «cesta con líneas» o «cesta vacía». Se anota el estado inicial: número de líneas, pares (ID, cantidad) y total. | «Sin sesión», «vista parcial», «forma inesperada» o captcha: se para antes de escribir. |
-| 2 | Confirmación de sesión. | La lectura del paso 1 muestra la sesión de Brais. El artículo de prueba no aparece en la cesta. | Si el artículo ya está, se para: hay que elegir otro. |
-| 3 | Brais abre la ficha del artículo. | ID de la ficha igual al del plan. Tienda o zona visible y coherente con la sesión. Un solo precio, igual o inferior al techo. Disponible para añadir. | Cualquier dato que no se pueda verificar: se para antes de escribir y la prueba queda pendiente. |
-| 4 | Brais añade **una** unidad, una sola vez. | — | Si la web muestra un error o no responde, no se repite. Se pasa al paso 5. |
-| 5 | Lectura con el complemento. | El ID de prueba aparece con cantidad 1. El resto de líneas y cantidades coincide con el estado inicial. El total ha subido en el precio de la ficha. | Si el resultado no es exactamente ese, el estado queda incierto: se anota y se para. |
-| 6 | Brais retira esa unidad desde la cesta, una sola vez. | — | Si la web muestra un error o no responde, no se repite. Se pasa al paso 7. |
+| 1 | Brais abre la cesta y lee con el complemento. | Estado «cesta con líneas» o «cesta vacía». Brais anota en local el estado inicial: número de líneas, pares (ID, cantidad) y total. | «Sin sesión», «vista parcial», «forma inesperada» o captcha: se para antes de escribir. |
+| 2 | Confirmación de sesión. | Brais confirma en local que la cuenta y la sesión abiertas son las suyas. El complemento solo muestra una señal de sesión iniciada; no acredita de quién es. El artículo de prueba no aparece en la cesta. | Si Brais no puede confirmarlo, se para. Si el artículo ya está, se para: hay que elegir otro. |
+| 3 | Brais abre la ficha del artículo. | ID de la ficha igual al del plan. Tienda o zona visible y coherente con la sesión. Un solo precio, **igual al aprobado en el plan** y dentro del techo. Disponible para añadir. | Cualquier dato que no se pueda verificar, o un precio distinto del aprobado aunque esté dentro del techo: se para antes de escribir y la prueba queda pendiente. |
+| 4 | Brais añade **una** unidad, una sola vez. | — | 403, 429, captcha, bloqueo o sesión caducada: se para en ese momento, sin más lecturas (sección 5.4). Otro fallo, sin bloqueo y con la sesión válida: no se repite y se pasa al paso 5 para leer una vez. |
+| 5 | Lectura con el complemento. | El ID de prueba aparece con cantidad 1. El resto de líneas y cantidades coincide con el estado inicial. El total ha subido en el precio aprobado. | Si el resultado no es exactamente ese, el estado queda incierto: se anota y se para. |
+| 6 | Brais retira esa unidad desde la cesta, una sola vez. | — | 403, 429, captcha, bloqueo o sesión caducada: se para en ese momento, sin más lecturas (sección 5.4). Otro fallo, sin bloqueo y con la sesión válida: no se repite y se pasa al paso 7 para leer una vez. |
 | 7 | Lectura con el complemento. | Número de líneas, pares (ID, cantidad) y total iguales a los del paso 1. | Si no coinciden, el estado queda incierto: se anota y se para. |
-| 8 | Confirmación de sesión. | La misma sesión sigue activa. | Si ha caducado y el paso 7 ya coincidía, la prueba vale. Se anota la caducidad como dato de expiración. |
+| 8 | Confirmación final de sesión. | La misma sesión sigue activa. | Si ha caducado, la prueba no está superada. Como el paso 7 ya coincidía, el resultado es «cesta restaurada en la última lectura; prueba completa pendiente». Se anota la caducidad como dato de expiración. |
 
-El paso 4 solo se hace si los pasos 1 a 3 se han verificado por completo.
+El paso 4 solo se hace si los pasos 1 a 3 se han verificado por completo. La prueba solo está superada si los ocho pasos se cumplen.
 
 ### 5.3 Formato del plan de aprobación
 
@@ -82,50 +82,52 @@ Sigue la idea de la skill `grocery-shop`: un plan con el total calculado, aproba
 ```text
 Plan de prueba T0 · una unidad · Eroski
 Issue: #1
-Operador: Brais (ejecuta el alta y la retirada en la web)
-Sesión: abierta por Brais el <fecha y hora>, verificada por SMS
+Operador: Brais (abre la sesión, confirma su cuenta y hace el alta y la retirada en la web)
+Sesión: una sola, abierta por Brais con su login normal
 Artículo: ID <id>, elegido por Brais, no presente en la cesta inicial
-Ficha: tienda o zona <visible: sí/no>, precio <importe> EUR, disponible <sí/no>
+Precio aprobado: <importe> EUR por la unidad
 Techo: <importe> EUR por la unidad
+Verificación en la ficha: mismo ID, tienda o zona visible, precio igual al aprobado, disponible
 Cambio previsto: +1 unidad de <id>; después −1 unidad de <id>
-Estado final esperado: idéntico al inicial (líneas, pares ID-cantidad, total)
-Fuera de alcance: checkout, pedidos, pagos, franjas de entrega, cupones, reintentos
-Aprobación: "Apruebo este plan" + fecha, escrita por Brais en #1
+Estado final esperado: idéntico al inicial (líneas, pares ID-cantidad, total), comparado en local
+Fuera de alcance: checkout, pedidos, pagos, franjas de entrega, cupones, reintentos de mutación
+Confirmación: explícita de Brais sobre este plan completo, trazable según el proyecto
 ```
 
-La aprobación vale solo para ese plan y esa sesión. Un cambio de artículo, de precio, de techo o de cesta inicial la invalida y obliga a pedir otra.
+La confirmación vale solo para ese plan y esa sesión. Un cambio de artículo, de precio, de techo o de cesta inicial la invalida y obliga a pedir otra. El estado inicial de la cesta no forma parte del plan registrado: Brais lo guarda en local para la comparación.
 
 ### 5.4 Paradas
 
-- **403, 429, captcha o bloqueo.** Se para en ese momento. No se repite nada y no se abre otra sesión para continuar.
+- **403, 429, captcha o bloqueo.** Se para en ese momento. No se hace ninguna lectura más, no se repite nada y no se abre otra sesión para continuar.
 - **Caducidad de la sesión antes del paso 4.** No se ha escrito nada. La prueba queda pendiente.
-- **Caducidad u otra parada después del paso 4.** Si no se puede leer la cesta en la misma sesión, el estado queda **incierto**. Se anota así y se para. Lo que se haga después lo decide Brais fuera de esta prueba.
+- **Parada después del paso 4 y antes de verificar el paso 7.** Si no se puede comprobar que la cesta volvió al estado inicial en la misma sesión, el estado queda **incierto**. Se anota así y se para. Lo que se haga después lo decide Brais fuera de esta prueba.
+- **Caducidad en el paso 8, con el paso 7 verificado.** No es estado incierto: la cesta estaba restaurada en la última lectura. Tampoco es una prueba superada: la prueba completa queda pendiente.
 - **Estado incierto.** Una prueba que termina en estado incierto no está superada. No se deduce de ella que la escritura funcione.
 
 ### 5.5 Informe en #1
 
-Solo: paso en que terminó, resultado (superada, pendiente o estado incierto), si el estado final coincide con el inicial, número de líneas antes y después, y la parada si la hubo. Sin nombres de producto, sin IDs ni importes de la cesta y sin datos personales. El ID de prueba puede aparecer si Brais lo autoriza en el plan.
+Solo: paso en que terminó, resultado (superada; cesta restaurada en la última lectura con la prueba completa pendiente; pendiente sin escritura; o estado incierto), si el estado final coincide con el inicial, número de líneas antes y después, y la parada si la hubo. Sin nombres de producto, sin IDs ni importes de la cesta y sin datos personales. El ID de prueba puede aparecer si Brais lo autoriza en el plan.
 
 ### 5.6 Simulación sin cuenta
 
 Todo esto se puede preparar sin Eroski y sin la cuenta:
 
 - Rellenar el plan de la sección 5.3 con un ID y un precio ficticios y repasar la secuencia y las paradas.
-- Ensayar las lecturas del complemento con las fixtures sintéticas de `browser/test/testdata/`: cesta con líneas, vacía, parcial y captcha (`make js-check`; con Chromium, `make js-browser-test`).
+- Comprobar el complemento con `make js-check`: comprobaciones estáticas, solo con Node, sin navegador.
+- Ensayar las lecturas del complemento con `make js-browser-test`: Chromium real sobre las fixtures sintéticas de `browser/test/testdata/` (cesta con líneas, vacía, parcial y captcha). Necesita Chromium; ver `browser/README.md`.
 - Comprobar con `grocery --store eroski plan <id>` que la previsualización deja la línea pendiente y no escribe nada.
 - Preparar la comparación entre el estado inicial y el final con dos lecturas sintéticas, una igual y otra con una línea de más.
 
-### 5.7 Decisiones pendientes de Brais para la prueba real
+### 5.7 Qué falta para una prueba real
+
+Dos cosas, las dos de Brais:
 
 1. Reactivar la validación en vivo para esta prueba.
-2. Elegir el artículo: el ID de una sola unidad, fuera de la cesta.
-3. Fijar el techo en EUR.
-4. Confirmar que hará él el alta y la retirada en la web.
-5. Escribir en #1 la aprobación del plan relleno.
+2. Confirmar un plan completo con el formato de la sección 5.3. El artículo, el precio aprobado, el techo y quién hace el alta y la retirada son campos de ese mismo plan, no decisiones aparte.
 
 ## 6. Sesión y expiración
 
-- **Vía del navegador (aprobada para lectura).** Brais inicia sesión en su navegador con su login normal y el SMS. El complemento lee la pestaña. Las cookies no salen del navegador.
+- **Vía del navegador (aprobada para lectura).** Brais inicia sesión en su navegador con su login normal, con los pasos que el sitio le pida. El complemento lee la pestaña. Las cookies no salen del navegador.
 - **Login directo desde el cliente (#19, en pausa).** El borrador queda bloqueado por campos derivados que no se reproducen. Hace falta una vía de autenticación documentada o una decisión de alcance explícita. No se busca otra vía.
 - **Cookies de `eroski-cookies`.** AGENTS.md las mantiene como entrada temporal para T0 y T5. Esta entrega no las usa. Pueden caducar en cualquier momento y no sustituyen al login.
 - **Reglas comunes.** Los secretos y las cookies nunca aparecen en argumentos, logs, prompts, commits, PRs ni salidas de test. La sesión se verifica justo antes de cualquier escritura. Si ha caducado, la operación se detiene y no se reintenta en silencio.
