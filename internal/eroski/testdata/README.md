@@ -11,3 +11,5 @@ Ninguna fixture se obtuvo con peticiones a Eroski ni con sesión de usuario. No 
 Los precios son los de la tienda de invitado que sirvió la copia archivada, no los de la zona de ningún usuario.
 
 Las variantes de marcado cambiado, oferta y stock se generan en `eroski_test.go` a partir de estas fixtures, para que cada prueba muestre el cambio exacto.
+
+`search_exact_id.html` es sintético, escrito a mano con la estructura que exige el analizador. No copia ninguna captura ni página de Eroski. Simula la búsqueda de un ID: la cabecera declara dos resultados y hay dos fichas ficticias, `0900001` y `900001`, que solo se distinguen por un cero inicial. La ficha exacta va en segundo lugar, así que un límite aplicado antes del filtro la perdería. Los nombres, la marca y los precios son inventados.

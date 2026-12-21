@@ -120,6 +120,8 @@ COMMANDS:
                             --limit N     cap results
                             --eco         only ecological products (where supported)
                             --cheapest    rank by unit price (€/kg·L·u), mark the best per unit
+                            --exact-id    term is one product ID; keep only that exact ID from
+                                          the first result page (eroski)
   batch [-f file]           cheapest hit per term (one per line, '#' comments ok; or positional)
                             --eco
   compare [-f file]         price one shopping list across several stores and rank them
