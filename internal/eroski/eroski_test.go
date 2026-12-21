@@ -310,6 +310,12 @@ func TestSearchStockOnlyFromTheTilesOwnForm(t *testing.T) {
 		{"only control inside an inert template", strings.Replace(page0, `<a style="display: inline-block;" rel="nofollow" class="update toAddProduct">Añadir</a>`, `<template><a class="update toAddProduct">Añadir</a></template>`, 1)},
 		{"control is an SVG link", strings.Replace(page0, `<a style="display: inline-block;" rel="nofollow" class="update toAddProduct">Añadir</a>`, `<svg><a class="update toAddProduct">Añadir</a></svg>`, 1)},
 		{"form inside an inert template", strings.Replace(strings.Replace(page0, `id="item-list-318410"><form`, `id="item-list-318410"><template><form`, 1), `class="update toAddProduct">Añadir</a></form>`, `class="update toAddProduct">Añadir</a></form></template>`, 1)},
+		{"inert control", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" inert>Añadir`, 1)},
+		{"inert control with empty value", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" inert="">Añadir`, 1)},
+		{"INERT control upper case", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update toAddProduct" INERT>Añadir`, 1)},
+		{"inert form", strings.Replace(page0, `id="item-list-318410"><form`, `id="item-list-318410"><form inert`, 1)},
+		{"inert add block", strings.Replace(page0, `class="add-product-btn added-to-cart touchpin-product-cart" id="item-list-318410"`, `class="add-product-btn added-to-cart touchpin-product-cart" id="item-list-318410" inert="inert"`, 1)},
+		{"inert tile", strings.Replace(page0, firstTileStart, `<div inert class="col border-0 product-item-lineal item-type-1`, 1)},
 		{"id on another element", strings.Replace(page0, `class="add-product-btn added-to-cart touchpin-product-cart" id="item-list-318410"`, `class="added-to-cart" id="item-list-318410"`, 1)},
 	}
 	for _, tc := range cases {
@@ -322,11 +328,41 @@ func TestSearchStockOnlyFromTheTilesOwnForm(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if len(hits) != 3 || hits[0].ID != "318410" || hits[0].Price != 0.65 {
+				t.Fatalf("hits = %+v, want the first tile kept with its price", hits)
+			}
 			if hits[0].Available {
 				t.Fatalf("first tile reported available: %+v", hits[0])
 			}
 			if !hits[1].Available || !hits[2].Available {
 				t.Fatalf("other tiles lost their stock: %+v", hits[1:])
+			}
+		})
+	}
+}
+
+// TestSearchInertListKeepsArticlesWithoutStock covers inert on an ancestor of
+// every tile: the articles and prices stay, but no stock is confirmed.
+func TestSearchInertListKeepsArticlesWithoutStock(t *testing.T) {
+	page0 := fixture(t, "search_page0.html")
+	for _, inert := range []string{` inert`, ` inert=""`, ` Inert="false"`} {
+		t.Run(inert, func(t *testing.T) {
+			body := strings.Replace(page0, `<div id="productListZone"`, `<div id="productListZone"`+inert, 1)
+			if body == page0 {
+				t.Fatal("the variant did not change the fixture")
+			}
+			f := newFake(t, route{body: body})
+			hits, err := f.client().Search("vinagre", 0, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(hits) != 3 || hits[0].Price != 0.65 {
+				t.Fatalf("hits = %+v, want the three tiles with their prices", hits)
+			}
+			for i, h := range hits {
+				if h.Available {
+					t.Fatalf("tile %d reported available under an inert list: %+v", i, h)
+				}
 			}
 		})
 	}

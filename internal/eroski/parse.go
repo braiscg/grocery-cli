@@ -176,7 +176,7 @@ func parseTile(tile *xhtml.Node) (store.Hit, error) {
 // product. The tile must hold exactly one add-product-btn block with id
 // item-list-<id>, whose first child is its form, and the form must hold
 // exactly one element whose class list has toAddProduct: an <a> that is not
-// disabled and does not repeat class or aria-disabled. Anything else is
+// disabled, is not inert and does not repeat class or aria-disabled. Anything else is
 // unknown stock, so not available.
 func hasAddForm(tile *xhtml.Node, id string) bool {
 	blocks := find(tile, func(n *xhtml.Node) bool {
@@ -194,7 +194,18 @@ func hasAddForm(tile *xhtml.Node, id string) bool {
 		return false
 	}
 	c := controls[0]
-	return c.Data == "a" && !disabled(c) && !hasAttr(c, repeatedMark)
+	return c.Data == "a" && !disabled(c) && !hasAttr(c, repeatedMark) && !inert(c)
+}
+
+// inert reports whether n or any ancestor has the boolean inert attribute,
+// which makes a browser ignore clicks on everything inside.
+func inert(n *xhtml.Node) bool {
+	for ; n != nil; n = n.Parent {
+		if n.Type == xhtml.ElementNode && hasAttr(n, "inert") {
+			return true
+		}
+	}
+	return false
 }
 
 func isTile(n *xhtml.Node) bool {
