@@ -1,10 +1,51 @@
 // Popup de la extensión. Al abrirse (el clic de Brais en el icono, que es lo
 // que concede activeTab) comprueba que la pestaña activa es la cesta y, solo
 // entonces, inyecta el lector en su marco principal. Todo se pinta con
-// textContent; nada se guarda, se copia ni se envía.
+// textContent; nada se guarda, se copia ni se envía por sí solo. Con una
+// cesta completa ofrece un enlace «Guardar lectura» que, solo si Brais lo
+// pulsa, descarga la lectura como archivo local (ver exportar.js).
 "use strict";
 
 const salida = document.getElementById("salida");
+const ARCHIVO = "lectura-cesta-eroski.json";
+
+// Dirección blob: de la lectura que se puede guardar. Se suelta en cada
+// lectura nueva para que no quede disponible una anterior.
+let enlaceLectura = null;
+
+function soltarLectura() {
+  if (enlaceLectura !== null) {
+    URL.revokeObjectURL(enlaceLectura);
+    enlaceLectura = null;
+  }
+}
+
+// Enlace de descarga, solo para una cesta completa con valores validados.
+// La lectura es la del momento de abrir el panel (o de pulsar «Volver a
+// leer»): no se actualiza sola y no dice nada de la cesta después.
+function bloqueGuardar(r) {
+  const lectura = lecturaParaExportar(r);
+  if (lectura === null) {
+    return [];
+  }
+  enlaceLectura = URL.createObjectURL(new Blob([textoDeLectura(lectura)], { type: "application/json" }));
+  const enlace = nodo("a", "Guardar lectura", "boton");
+  enlace.id = "guardar";
+  enlace.href = enlaceLectura;
+  enlace.download = ARCHIVO;
+  const hora = new Date().toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const caja = nodo("div", undefined, "guardar");
+  caja.append(
+    enlace,
+    nodo(
+      "p",
+      `Lectura capturada al abrir el panel (o al pulsar «Volver a leer») a las ${hora}. No se actualiza sola: si cambias la cesta o de pestaña, ya no es la cesta vigente. Antes de aprobar cualquier cambio, vuelve a leer.`,
+      "detalle",
+    ),
+    nodo("p", `Se descarga como ${ARCHIVO}, en tu carpeta de descargas. Solo lleva IDs, cantidades, importes y el total: ningún nombre.`, "detalle"),
+  );
+  return [caja];
+}
 
 function nodo(etiqueta, texto, clase) {
   const el = document.createElement(etiqueta);
@@ -59,7 +100,7 @@ function pintarEstado(estado, motivo) {
 
 // Con total === null es la vista parcial: hay líneas que la página no
 // muestra y el total no se enseña.
-function pintarCesta(lineas, total) {
+function pintarCesta(lineas, total, extra) {
   const cuantas = `${lineas.length} ${lineas.length === 1 ? "línea" : "líneas"}`;
   const cabecera =
     total === null
@@ -87,7 +128,7 @@ function pintarCesta(lineas, total) {
     total === null
       ? nodo("p", "Total no mostrado: con líneas sin ver no se puede comprobar.", "detalle")
       : nodo("p", `Total que muestra Eroski: ${total} €`);
-  pintar(cabecera, tabla, pie);
+  pintar(cabecera, tabla, pie, ...extra);
 }
 
 function esTexto(v) {
@@ -102,7 +143,7 @@ function pintarResultado(r) {
     return;
   }
   if (r.estado === "vacia") {
-    pintar(nodo("p", "Tu cesta está vacía: 0 líneas y total 0,00 €.", "ok"));
+    pintar(nodo("p", "Tu cesta está vacía: 0 líneas y total 0,00 €.", "ok"), ...bloqueGuardar(r));
     return;
   }
   if (r.estado === "cesta" || r.estado === "parcial") {
@@ -111,9 +152,9 @@ function pintarResultado(r) {
       r.lineas.length > 0 &&
       r.lineas.every((l) => l && esTexto(l.id) && esTexto(l.nombre) && esTexto(l.cantidad) && esTexto(l.importe) && typeof l.porUnidad === "boolean");
     if (lineasValidas && r.estado === "parcial" && r.total === undefined) {
-      pintarCesta(r.lineas, null);
+      pintarCesta(r.lineas, null, []);
     } else if (lineasValidas && r.estado === "cesta" && esTexto(r.total)) {
-      pintarCesta(r.lineas, r.total);
+      pintarCesta(r.lineas, r.total, bloqueGuardar(r));
     } else {
       pintarEstado("error");
     }
@@ -123,6 +164,7 @@ function pintarResultado(r) {
 }
 
 async function leer() {
+  soltarLectura();
   pintar(nodo("p", "Leyendo la pestaña…"));
   let pestana;
   try {

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Lector de cesta Eroski (local)",
-  "version": "0.1.0",
-  "description": "Lee, solo al pulsarla, la cesta de supermercado.eroski.es abierta en la pestaña activa. No envía ni guarda nada.",
+  "version": "0.2.0",
+  "description": "Lee, al pulsarla, la cesta de supermercado.eroski.es en la pestaña activa. No envía nada; guarda un archivo solo si lo pides.",
   "minimum_chrome_version": "102",
   "permissions": ["activeTab", "scripting"],
   "action": {

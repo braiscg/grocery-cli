@@ -254,7 +254,7 @@ func TestPlanRejectsAmbiguousInput(t *testing.T) {
 
 // `grocery help` and `grocery plan --help` show the same plan grammar.
 func TestPlanHelpIsShared(t *testing.T) {
-	fs, _, _, _ := newPlanFlags()
+	fs, _, _ := newPlanFlags()
 	var b strings.Builder
 	fs.SetOutput(&b)
 	fs.Usage()
