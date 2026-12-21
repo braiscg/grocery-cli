@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -124,6 +125,64 @@ func TestSearchZeroResults(t *testing.T) {
 	}
 }
 
+// firstTileStart opens the first product tile's container in the fixture.
+const firstTileStart = `<div class="col border-0 product-item-lineal item-type-1`
+
+// tiles returns the fixture's tile containers, each up to the next tile.
+func tiles(t *testing.T, page string) []string {
+	t.Helper()
+	var spans []string
+	for i := strings.Index(page, firstTileStart); i >= 0; {
+		j := strings.Index(page[i+1:], `<div class="col border-0 product-item-lineal item-type-`)
+		if j < 0 {
+			return spans
+		}
+		spans = append(spans, page[i:i+1+j])
+		i += 1 + j
+	}
+	t.Fatal("fixture changed: tiles not found")
+	return nil
+}
+
+// wrap puts open and close around the first copy of part in page. Comments do
+// not nest, so part loses its own comments first.
+func wrap(page, part, open, close string) string {
+	bare := regexp.MustCompile(`(?s)<!--.*?-->`).ReplaceAllString(part, "")
+	return strings.Replace(page, part, open+bare+close, 1)
+}
+
+// TestSearchSkipsTilesABrowserNeverShows keeps a tile that is commented out
+// or inside an inert <template> out of the results, without inventing an
+// article or its stock.
+func TestSearchSkipsTilesABrowserNeverShows(t *testing.T) {
+	page0 := fixture(t, "search_page0.html")
+	first := tiles(t, page0)[0]
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"first tile commented out", wrap(page0, first, "<!--", "-->")},
+		{"first tile in an inert template", wrap(page0, first, "<template>", "</template>")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t, route{body: tc.body})
+			hits, err := f.client().Search("vinagre", 0, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(hits) != 2 || hits[0].ID != "302497" || hits[1].ID == "318410" {
+				t.Fatalf("hits = %+v, want the second and third tiles only", hits)
+			}
+			for i, h := range hits {
+				if !h.Available {
+					t.Fatalf("tile %d lost its stock: %+v", i, h)
+				}
+			}
+		})
+	}
+}
+
 func TestSearchErrors(t *testing.T) {
 	page0 := fixture(t, "search_page0.html")
 	empty := fixture(t, "search_empty.html")
@@ -132,6 +191,11 @@ func TestSearchErrors(t *testing.T) {
 	if !strings.Contains(page0, secondTile) {
 		t.Fatal("fixture changed: second tile's title link not found")
 	}
+	if !strings.Contains(page0, firstTileStart) {
+		t.Fatal("fixture changed: first tile not found")
+	}
+	i := strings.Index(page0, secondTile)
+	secondLink := page0[i : i+strings.Index(page0[i:], "</a>")+len("</a>")]
 	cases := []struct {
 		name   string
 		routes []route
@@ -152,10 +216,17 @@ func TestSearchErrors(t *testing.T) {
 		{name: "count below tiles", routes: []route{{body: strings.Replace(page0, " (68)</h1>", " (2)</h1>", 1)}}, want: ErrMarkupChanged},
 		{name: "count zero with tiles", routes: []route{{body: strings.Replace(page0, " (68)</h1>", " (0)</h1>", 1)}}, want: ErrMarkupChanged},
 		{name: "count without tiles", routes: []route{{body: strings.Replace(empty, " (0)</h1>", " (12)</h1>", 1)}}, want: ErrMarkupChanged},
+		{name: "count header commented out", routes: []route{{body: strings.Replace(strings.Replace(page0, `<h1 class="product-lineal-title">`, `<!--<h1 class="product-lineal-title">`, 1), " (68)</h1>", " (68)</h1>-->", 1)}}, want: ErrMarkupChanged},
+		{name: "count header in an inert template", routes: []route{{body: strings.Replace(strings.Replace(page0, `<h1 class="product-lineal-title">`, `<template><h1 class="product-lineal-title">`, 1), " (68)</h1>", " (68)</h1></template>", 1)}}, want: ErrMarkupChanged},
+		{name: "two count headers", routes: []route{{body: strings.Replace(page0, `<h1 class="product-lineal-title">`, `<h1 class="product-lineal-title">(3)</h1><h1 class="product-lineal-title">`, 1)}}, want: ErrMarkupChanged},
+		{name: "every tile commented out", routes: []route{{body: wrap(page0, page0[strings.Index(page0, firstTileStart):strings.Index(page0, "</body>")], "<!--", "-->")}}, want: ErrMarkupChanged},
+		{name: "title link commented out", routes: []route{{body: wrap(page0, secondLink, "<!--", "-->")}}, want: ErrMarkupChanged},
+		{name: "title link in an inert template", routes: []route{{body: wrap(page0, secondLink, "<template>", "</template>")}}, want: ErrMarkupChanged},
 		{name: "metrics attribute gone", routes: []route{{body: strings.ReplaceAll(page0, "data-metrics=", "data-analytics=")}}, want: ErrMarkupChanged},
 		{name: "metrics not JSON", routes: []route{{body: strings.Replace(page0, "{&quot;event&quot;", "{event", 1)}}, want: ErrMarkupChanged},
 		{name: "visible price gone", routes: []route{{body: strings.Replace(page0, `class="price-offer-now"`, `class="price-now-v2"`, 1)}}, want: ErrMarkupChanged},
 		{name: "previous price gone", routes: []route{{body: strings.Replace(page0, `class="price-before"`, `class="price-old"`, 1)}}, want: ErrMarkupChanged},
+		{name: "two visible prices", routes: []route{{body: strings.Replace(page0, `<span class="price-offer-now"> 0,65</span>`, `<span class="price-offer-now"> 0,65</span><span class="price-offer-now"> 0,99</span>`, 1)}}, want: ErrMarkupChanged},
 		{name: "visible price disagrees", routes: []route{{body: strings.Replace(page0, "> 0,65<", "> 0,75<", 1)}}, want: ErrMarkupChanged},
 		{name: "duplicate product", routes: []route{{body: strings.ReplaceAll(page0, "302497", "318410")}}, want: ErrMarkupChanged},
 
@@ -236,6 +307,9 @@ func TestSearchStockOnlyFromTheTilesOwnForm(t *testing.T) {
 		{"whole add block commented out", strings.Replace(strings.Replace(page0, `<div class="add-product-btn added-to-cart touchpin-product-cart" id="item-list-318410">`, `<!--<div class="add-product-btn added-to-cart touchpin-product-cart" id="item-list-318410">`, 1), `class="update toAddProduct">Añadir</a></form></div>`, `class="update toAddProduct">Añadir</a></form></div>-->`, 1)},
 		{"toAddProduct only in a duplicated class", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update" class="update toAddProduct">Añadir`, 1)},
 		{"class names joined by a no-break space reference", strings.Replace(page0, `class="update toAddProduct">Añadir`, `class="update&nbsp;toAddProduct">Añadir`, 1)},
+		{"only control inside an inert template", strings.Replace(page0, `<a style="display: inline-block;" rel="nofollow" class="update toAddProduct">Añadir</a>`, `<template><a class="update toAddProduct">Añadir</a></template>`, 1)},
+		{"control is an SVG link", strings.Replace(page0, `<a style="display: inline-block;" rel="nofollow" class="update toAddProduct">Añadir</a>`, `<svg><a class="update toAddProduct">Añadir</a></svg>`, 1)},
+		{"form inside an inert template", strings.Replace(strings.Replace(page0, `id="item-list-318410"><form`, `id="item-list-318410"><template><form`, 1), `class="update toAddProduct">Añadir</a></form>`, `class="update toAddProduct">Añadir</a></form></template>`, 1)},
 		{"id on another element", strings.Replace(page0, `class="add-product-btn added-to-cart touchpin-product-cart" id="item-list-318410"`, `class="added-to-cart" id="item-list-318410"`, 1)},
 	}
 	for _, tc := range cases {

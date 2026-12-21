@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"html"
 	"math"
 	"regexp"
 	"strconv"
@@ -16,24 +15,22 @@ import (
 )
 
 var (
-	countRe    = regexp.MustCompile(`class=["']product-lineal-title["'][^>]*>((?s:.{0,400}?))</h1>`)
 	countNumRe = regexp.MustCompile(`\((\d+)\)\s*$`)
-	// tileRe matches a product tile's container. Placeholder containers for ads
-	// share product-item-lineal but carry no item-type-N class.
-	tileRe = regexp.MustCompile(`<div\s+class=["'][^"']*\bproduct-item-lineal\b[^"']*\bitem-type-\d+\b[^"']*["']`)
-	// anchorRe matches an <a> opening tag whose quoted attributes may hold '>'.
-	anchorRe   = regexp.MustCompile(`<a\s(?:[^>"']|"[^"]*"|'[^']*')*>`)
-	classRe    = regexp.MustCompile(`\sclass=(?:"([^"]*)"|'([^']*)')`)
-	metricsRe  = regexp.MustCompile(`\sdata-metrics=(?:"([^"]*)"|'([^']*)')`)
-	hrefRe     = regexp.MustCompile(`\shref=(?:"([^"]*)"|'([^']*)')`)
-	priceNowRe = regexp.MustCompile(`class=["']price-offer-now["']>\s*([0-9.]+,[0-9]{2})\s*<`)
-	priceWasRe = regexp.MustCompile(`class=["']price-before["']>([^<]*)<`)
+	itemTypeRe = regexp.MustCompile(`^item-type-\d+$`)
+	euroRe     = regexp.MustCompile(`^\s*([0-9.]+,[0-9]{2})\s*$`)
 )
 
 const (
-	titleLink  = "product-title-link"
-	addBlock   = "add-product-btn"
-	addControl = "toAddProduct"
+	countHeader = "product-lineal-title"
+	tileClass   = "product-item-lineal"
+	titleLink   = "product-title-link"
+	priceNow    = "price-offer-now"
+	priceWas    = "price-before"
+	addBlock    = "add-product-btn"
+	addControl  = "toAddProduct"
+	// repeatedMark is added by markRepeats to a start tag that repeats class
+	// or aria-disabled.
+	repeatedMark = "data-grocery-repeated"
 )
 
 // challengeMarkers identify the captcha page Eroski serves with HTTP 200.
@@ -55,40 +52,45 @@ func markup(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrMarkupChanged, fmt.Sprintf(format, args...))
 }
 
-// parseFirstPage reads the server-rendered first result page. The result count,
-// the tile containers and the title links must agree, so a tile whose markup
-// changed is an error rather than a missing product.
+// parseFirstPage reads the server-rendered first result page. The whole page
+// goes through the HTML parser, so a comment, the text of a script and the
+// content of an inert <template> never count as a tile, a link, a price or a
+// control. The result count, the tile containers and the title links must
+// agree, so a tile whose markup changed is an error rather than a missing
+// product.
 func parseFirstPage(body []byte) ([]store.Hit, error) {
-	doc := string(body)
-	m := countRe.FindStringSubmatch(doc)
-	if m == nil {
+	doc, err := xhtml.Parse(bytes.NewReader(markRepeats(body)))
+	if err != nil {
+		return nil, markup("page is not HTML: %v", err)
+	}
+	heads := find(doc, func(n *xhtml.Node) bool { return n.Data == "h1" && hasClass(n, countHeader) })
+	if len(heads) == 0 {
 		return nil, markup("no result count header")
 	}
-	n := countNumRe.FindStringSubmatch(strings.TrimSpace(m[1]))
+	if len(heads) > 1 {
+		return nil, markup("%d result count headers", len(heads))
+	}
+	n := countNumRe.FindStringSubmatch(strings.TrimSpace(text(heads[0])))
 	if n == nil {
 		return nil, markup("result count header without a number")
 	}
 	total, _ := strconv.Atoi(n[1])
 
-	starts := tileRe.FindAllStringIndex(doc, -1)
-	links := len(titleLinks(doc))
+	tiles := find(doc, isTile)
+	links := len(find(doc, isTitleLink))
 	switch {
-	case links != len(starts):
-		return nil, markup("%d product tiles but %d title links", len(starts), links)
-	case total > 0 && len(starts) == 0:
+	case links != len(tiles):
+		return nil, markup("%d product tiles but %d title links", len(tiles), links)
+	case total > 0 && len(tiles) == 0:
 		return nil, markup("count says %d results but the page has no tiles", total)
-	case len(starts) > total:
-		return nil, markup("count says %d results but the page has %d tiles", total, len(starts))
+	case len(tiles) > total:
+		return nil, markup("count says %d results but the page has %d tiles", total, len(tiles))
 	}
 
-	hits := make([]store.Hit, 0, len(starts))
+	hits := make([]store.Hit, 0, len(tiles))
 	seen := make(map[string]bool)
-	for i, s := range starts {
-		end := len(doc)
-		if i+1 < len(starts) {
-			end = starts[i+1][0]
-		}
-		h, err := parseTile(doc[s[0]:end])
+	for _, tile := range tiles {
+		h, err := parseTile(tile)
 		if err != nil {
 			return nil, err
 		}
@@ -115,15 +117,15 @@ type metrics struct {
 }
 
 // parseTile reads one tile container.
-func parseTile(tile string) (store.Hit, error) {
-	tags := titleLinks(tile)
-	if len(tags) != 1 {
-		return store.Hit{}, markup("tile has %d title links", len(tags))
+func parseTile(tile *xhtml.Node) (store.Hit, error) {
+	links := find(tile, isTitleLink)
+	if len(links) != 1 {
+		return store.Hit{}, markup("tile has %d title links", len(links))
 	}
-	tag := tags[0]
+	link := links[0]
 
 	var mt metrics
-	if err := json.Unmarshal([]byte(html.UnescapeString(attr(metricsRe, tag))), &mt); err != nil {
+	if err := json.Unmarshal([]byte(attr(link, "data-metrics")), &mt); err != nil {
 		return store.Hit{}, markup("tile metrics are not JSON: %v", err)
 	}
 	if len(mt.Ecommerce.Items) != 1 {
@@ -139,19 +141,23 @@ func parseTile(tile string) (store.Hit, error) {
 		cur = "EUR"
 	}
 
-	now := priceNowRe.FindStringSubmatch(tile)
-	was := priceWasRe.FindStringSubmatch(tile)
-	if now == nil || was == nil {
+	now := find(tile, func(n *xhtml.Node) bool { return hasClass(n, priceNow) })
+	was := find(tile, func(n *xhtml.Node) bool { return hasClass(n, priceWas) })
+	if len(now) != 1 || len(was) != 1 {
+		return store.Hit{}, markup("product %s has %d visible and %d previous prices, expected 1 each", it.ID, len(now), len(was))
+	}
+	m := euroRe.FindStringSubmatch(ownText(now[0]))
+	if m == nil {
 		return store.Hit{}, markup("product %s has no visible price", it.ID)
 	}
-	shown, err := parseEuro(now[1])
+	shown, err := parseEuro(m[1])
 	if err != nil {
-		return store.Hit{}, markup("product %s visible price %q: %v", it.ID, now[1], err)
+		return store.Hit{}, markup("product %s visible price %q: %v", it.ID, m[1], err)
 	}
 	// The archived pages only show tiles without a previous price, where the
 	// visible and analytics prices always agree. Offer tiles are unverified, so
 	// they keep the visible price without the cross-check.
-	if strings.TrimSpace(was[1]) == "" && math.Abs(shown-it.Price) > 0.005 {
+	if strings.TrimSpace(ownText(was[0])) == "" && math.Abs(shown-it.Price) > 0.005 {
 		return store.Hit{}, markup("product %s shows %.2f but metrics say %.2f", it.ID, shown, it.Price)
 	}
 
@@ -162,106 +168,129 @@ func parseTile(tile string) (store.Hit, error) {
 		Currency:  cur,
 		Brand:     strings.TrimSpace(it.Brand),
 		Available: hasAddForm(tile, it.ID),
-		URL:       html.UnescapeString(attr(hrefRe, tag)),
+		URL:       attr(link, "href"),
 	}, nil
 }
 
 // hasAddForm reports whether the tile offers the "Añadir" control for this
-// product. The tile is read with the HTML tokenizer, so comments and the text
-// of script or style elements never count, attribute names, quoting and
-// character references read as a browser reads them, a repeated attribute
-// keeps its first value, and class lists split on ASCII whitespace only. The
-// tile must hold exactly one add-product-btn block with id item-list-<id>, its
-// next token must open the form, and up to the form's end tag there must be
+// product. The tile must hold exactly one add-product-btn block with id
+// item-list-<id>, whose first child is its form, and the form must hold
 // exactly one element whose class list has toAddProduct: an <a> that is not
-// disabled. Anything else is unknown stock, so not available.
-func hasAddForm(tile, id string) bool {
-	z := xhtml.NewTokenizer(strings.NewReader(tile))
-	blocks, available := 0, false
-	for {
-		switch z.Next() {
-		case xhtml.ErrorToken:
-			return blocks == 1 && available
-		case xhtml.StartTagToken:
-			name, _ := z.TagName()
-			if string(name) != "div" {
-				continue
-			}
-			a := readAttrs(z)
-			if a["id"] != "item-list-"+id || !a.hasClass(addBlock) {
-				continue
-			}
-			blocks++
-			available = formHasOneEnabledControl(z)
-		}
-	}
-}
-
-// formHasOneEnabledControl reads from the token after the add block: it must
-// open the form, and controls are counted up to the form's end tag.
-func formHasOneEnabledControl(z *xhtml.Tokenizer) bool {
-	if z.Next() != xhtml.StartTagToken {
+// disabled and does not repeat class or aria-disabled. Anything else is
+// unknown stock, so not available.
+func hasAddForm(tile *xhtml.Node, id string) bool {
+	blocks := find(tile, func(n *xhtml.Node) bool {
+		return n.Data == "div" && attr(n, "id") == "item-list-"+id && hasClass(n, addBlock)
+	})
+	if len(blocks) != 1 {
 		return false
 	}
-	if name, _ := z.TagName(); string(name) != "form" {
+	form := blocks[0].FirstChild
+	if form == nil || !isHTMLElement(form) || form.Data != "form" {
 		return false
 	}
-	controls, enabled := 0, false
-	for {
-		switch z.Next() {
-		case xhtml.ErrorToken:
-			return false // the form never closed
-		case xhtml.EndTagToken:
-			if name, _ := z.TagName(); string(name) == "form" {
-				return controls == 1 && enabled
-			}
-		case xhtml.StartTagToken, xhtml.SelfClosingTagToken:
-			raw := strings.ToLower(string(z.Raw()))
-			name, _ := z.TagName()
-			a := readAttrs(z)
-			if !a.hasClass(addControl) {
-				continue
-			}
-			controls++
-			enabled = string(name) == "a" && !a.disabled() && !repeats(raw, "class", "aria-disabled")
-		}
+	controls := find(form, func(n *xhtml.Node) bool { return hasClass(n, addControl) })
+	if len(controls) != 1 {
+		return false
 	}
+	c := controls[0]
+	return c.Data == "a" && !disabled(c) && !hasAttr(c, repeatedMark)
 }
 
-// repeats reports whether any of names occurs more than once in the raw tag.
-// The tokenizer keeps only the first of a repeated attribute, as a browser
-// does, but a later class or aria-disabled on the control may be how the shop
-// marks it disabled, so a repeat is ambiguous. A name that also shows up
-// inside a value only makes the reading more conservative.
-func repeats(raw string, names ...string) bool {
-	for _, n := range names {
-		if strings.Count(raw, n) > 1 {
+func isTile(n *xhtml.Node) bool {
+	if n.Data != "div" || !hasClass(n, tileClass) {
+		return false
+	}
+	for _, c := range classes(n) {
+		if itemTypeRe.MatchString(c) {
 			return true
 		}
 	}
 	return false
 }
 
-// attrs maps each attribute name of one start tag, lower-cased, to its first
-// value with character references decoded.
-type attrs map[string]string
+func isTitleLink(n *xhtml.Node) bool { return n.Data == "a" && hasClass(n, titleLink) }
 
-func readAttrs(z *xhtml.Tokenizer) attrs {
-	a := attrs{}
-	for {
-		key, val, more := z.TagAttr()
-		if key != nil {
-			a[string(key)] = string(val)
-		}
-		if !more {
-			return a
+func isHTMLElement(n *xhtml.Node) bool { return n.Type == xhtml.ElementNode && n.Namespace == "" }
+
+// find returns the HTML elements below root, in document order, that match.
+// It does not look inside <template>, whose content a browser never renders,
+// nor inside SVG or MathML. Comments and script text are not elements.
+func find(root *xhtml.Node, match func(*xhtml.Node) bool) []*xhtml.Node {
+	var out []*xhtml.Node
+	var walk func(*xhtml.Node)
+	walk = func(n *xhtml.Node) {
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			if !isHTMLElement(c) || c.Data == "template" {
+				continue
+			}
+			if match(c) {
+				out = append(out, c)
+			}
+			walk(c)
 		}
 	}
+	walk(root)
+	return out
 }
 
-// hasClass reports whether the class list has the token want.
-func (a attrs) hasClass(want string) bool {
-	for _, c := range strings.FieldsFunc(a["class"], isASCIISpace) {
+// text is the rendered text below n, skipping templates and comments.
+func text(n *xhtml.Node) string {
+	var b strings.Builder
+	var walk func(*xhtml.Node)
+	walk = func(n *xhtml.Node) {
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			switch {
+			case c.Type == xhtml.TextNode:
+				b.WriteString(c.Data)
+			case isHTMLElement(c) && c.Data != "template" && c.Data != "script" && c.Data != "style":
+				walk(c)
+			}
+		}
+	}
+	walk(n)
+	return b.String()
+}
+
+// ownText is the text directly inside n, without its child elements.
+func ownText(n *xhtml.Node) string {
+	var b strings.Builder
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == xhtml.TextNode {
+			b.WriteString(c.Data)
+		}
+	}
+	return b.String()
+}
+
+// attr returns the value of the attribute key. The parser keeps only the first
+// of a repeated attribute and has already decoded character references.
+func attr(n *xhtml.Node, key string) string {
+	for _, a := range n.Attr {
+		if a.Namespace == "" && a.Key == key {
+			return a.Val
+		}
+	}
+	return ""
+}
+
+func hasAttr(n *xhtml.Node, key string) bool {
+	for _, a := range n.Attr {
+		if a.Namespace == "" && a.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// classes splits the class list on ASCII whitespace, as HTML does; a no-break
+// space is part of a class name.
+func classes(n *xhtml.Node) []string {
+	return strings.FieldsFunc(attr(n, "class"), func(r rune) bool { return strings.ContainsRune("\t\n\f\r ", r) })
+}
+
+func hasClass(n *xhtml.Node, want string) bool {
+	for _, c := range classes(n) {
 		if c == want {
 			return true
 		}
@@ -271,42 +300,39 @@ func (a attrs) hasClass(want string) bool {
 
 // disabled reports a disabled attribute, aria-disabled="true" or a disabled
 // class token.
-func (a attrs) disabled() bool {
-	_, off := a["disabled"]
-	return off || a.hasClass("disabled") ||
-		strings.EqualFold(strings.Trim(a["aria-disabled"], "\t\n\f\r "), "true")
+func disabled(n *xhtml.Node) bool {
+	return hasAttr(n, "disabled") || hasClass(n, "disabled") ||
+		strings.EqualFold(strings.Trim(attr(n, "aria-disabled"), "\t\n\f\r "), "true")
 }
 
-// isASCIISpace matches the whitespace HTML uses to split class lists; a
-// no-break space is part of a class name.
-func isASCIISpace(r rune) bool { return strings.ContainsRune("\t\n\f\r ", r) }
-
-func titleLinks(doc string) []string {
-	var tags []string
-	for _, loc := range anchorRe.FindAllStringIndex(doc, -1) {
-		tag := doc[loc[0]:loc[1]]
-		if hasClass(attr(classRe, tag), titleLink) {
-			tags = append(tags, tag)
+// markRepeats returns body with repeatedMark added to every start tag that
+// repeats class or aria-disabled. The parser keeps only the first of a
+// repeated attribute, as a browser does, but a later class or aria-disabled on
+// the add control may be how the shop marks it disabled, so hasAddForm treats
+// a marked control as ambiguous. The tokenizer finds the tags, so comments and
+// script text are left alone; every other byte is copied unchanged. A name
+// that also shows up inside a value only makes the reading more conservative.
+func markRepeats(body []byte) []byte {
+	z := xhtml.NewTokenizer(bytes.NewReader(body))
+	out := make([]byte, 0, len(body))
+	for {
+		tt := z.Next()
+		if tt == xhtml.ErrorToken {
+			return out
 		}
-	}
-	return tags
-}
-
-func attr(re *regexp.Regexp, tag string) string {
-	m := re.FindStringSubmatch(tag)
-	if m == nil {
-		return ""
-	}
-	return m[1] + m[2]
-}
-
-func hasClass(classes, want string) bool {
-	for _, c := range strings.Fields(classes) {
-		if c == want {
-			return true
+		raw := bytes.Clone(z.Raw())
+		if tt == xhtml.StartTagToken || tt == xhtml.SelfClosingTagToken {
+			low := bytes.ToLower(raw)
+			if bytes.Count(low, []byte("class")) > 1 || bytes.Count(low, []byte("aria-disabled")) > 1 {
+				name, _ := z.TagName()
+				end := 1 + len(name)
+				out = append(out, raw[:end]...)
+				out = append(out, " "+repeatedMark+" "...)
+				raw = raw[end:]
+			}
 		}
+		out = append(out, raw...)
 	}
-	return false
 }
 
 // parseEuro reads a Spanish-formatted amount such as "1.234,56".
