@@ -245,11 +245,16 @@ func TestQuantityReview(t *testing.T) {
 		{"huevos 1½ docenas", "Huevos, cartón 6 uds", false, 0.5, "each"},
 		{"huevos 1/5 docena", "Huevos, cartón 6 uds", false, 0.5, "each"},
 		{"huevos 6-12 uds", "Huevos, cartón 12 uds", false, 0.25, "each"},
-		{"huevos 12 unidades", "Huevos de chocolate, bolsa 12 uds", false, 0.25, "each"},
-		{"leche 1 litro", "Leche con cacao, brik 1 litro", false, 3, "L"},
+		{"leche 1 litro", "Leche de vaca EROSKI, brik 1 litro", true, 3, "L"},
+		{"vinagre 1 litro", "Vinagre de vino blanco EROSKI basic, botella 1 litro", true, 3, "L"},
+		{"kiwi 6 unidades", "Kiwi, bandeja entre 4 y 6 unidades", false, 0, ""},
+		{"kiwi 6 unidades", "Kiwi, bandeja de 4 a 6 unidades", false, 0, ""},
 		{"huevos 12 unidades", "Huevos frescos de gallinas camperas, 12 uds", true, 0.25, "each"},
-		// Weight ranges keep the pre-#5 reading of the upper bound.
-		{"tomate 1kg", "Tomate, bandeja 800-1000 g", true, 3, "kg"},
+		// A weight range still passes a sized request on its upper bound, as in
+		// main, but gives no €/kg and is never the exact size.
+		{"tomate 1kg", "Tomate, bandeja 800-1000 g", true, 0, ""},
+		{"tomate 1kg", "Tomate, bandeja entre 800 g y 1 kg", true, 0, ""},
+		{"tomate 1kg", "Tomate, bandeja de 0,8 a 1 kg", true, 0, ""},
 	}
 	for _, tc := range tests {
 		h := store.Hit{ID: "x", Name: tc.name, Price: 3}
@@ -279,6 +284,13 @@ func TestSelectPrefersExactSize(t *testing.T) {
 	}
 	if got, _ := Select("arroz 1kg", ref); got.ID != "near" {
 		t.Errorf("Select(arroz 1kg) = %q, want near", got.ID)
+	}
+	trays := []store.Hit{
+		{ID: "range", Name: "Tomate rama, bandeja 800-1000 g", Price: 3},
+		{ID: "near", Name: "Tomate rama, bandeja 900 g", Price: 1.8},
+	}
+	if got, _ := Select("tomate 1kg", trays); got.ID != "near" {
+		t.Errorf("Select(tomate 1kg) = %q, want near: a range is not the exact kilo", got.ID)
 	}
 
 	hits := []store.Hit{

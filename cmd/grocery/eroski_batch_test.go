@@ -12,17 +12,23 @@ import (
 
 // storeFixtures answers every search with a synthetic page from testdata, chosen
 // by host and query, so the CLI runs its normal path without the network.
-type storeFixtures struct{ t *testing.T }
+type storeFixtures struct {
+	t    *testing.T
+	page string // when set, every Eroski search answers with this page
+}
 
 func (f storeFixtures) RoundTrip(req *http.Request) (*http.Response, error) {
 	var file string
 	switch req.URL.Host {
 	case "supermercado.eroski.es":
 		file = "eroski_synthetic_huevos.html"
-		for _, w := range []string{"leche", "kiwi"} {
+		for _, w := range []string{"leche", "kiwi", "tomate"} {
 			if strings.Contains(req.URL.Query().Get("q"), w) {
 				file = "eroski_synthetic_" + w + ".html"
 			}
+		}
+		if f.page != "" {
+			file = f.page
 		}
 	case "www.compraonline.alcampo.es":
 		file = "alcampo_synthetic_arroz.json"
@@ -43,12 +49,18 @@ func (f storeFixtures) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // runJSON runs the CLI against the fixtures and decodes its JSON output.
 func runJSON(t *testing.T, v any, args ...string) {
+	t.Helper()
+	runPage(t, "", v, args...)
+}
+
+// runPage is runJSON with every Eroski search answered by one testdata page.
+func runPage(t *testing.T, page string, v any, args ...string) {
 	if args[0] != "--store" {
 		args = append([]string{"--store", "eroski"}, args...)
 	}
 	t.Helper()
 	saved := http.DefaultTransport
-	http.DefaultTransport = storeFixtures{t}
+	http.DefaultTransport = storeFixtures{t, page}
 	defer func() { http.DefaultTransport = saved }()
 
 	r, w, err := os.Pipe()
@@ -170,8 +182,8 @@ func TestEroskiSearchKeepsStorePrice(t *testing.T) {
 	t.Fatalf("search lost the 12-egg box: %+v", hits)
 }
 
-// A box sold as a range ("6-12 uds") or a single-word homonym ("Huevos de
-// chocolate") is listed for review, never picked, even when cheaper per egg.
+// A box sold as a range ("6-12 uds") or without a count is listed for review,
+// never picked, even when cheaper per egg.
 func TestEroskiBatchKeepsUnclearForReview(t *testing.T) {
 	var rows []batchRow
 	runJSON(t, &rows, "batch", "huevos 12 unidades", "--json", "--candidates", "10")
@@ -185,7 +197,6 @@ func TestEroskiBatchKeepsUnclearForReview(t *testing.T) {
 	}
 	for id, want := range map[string]string{
 		"900005": "count unknown",
-		"900006": "qualified product name",
 		"900007": "pack size unclear",
 	} {
 		if reasons[id] != want {
@@ -202,5 +213,49 @@ func TestAlcampoReferenceUnitIsNotASaleSize(t *testing.T) {
 	runJSON(t, &rows, "--store", "alcampo", "batch", "arroz 1kg", "--json", "--candidates", "10")
 	if rows[0].Product == nil || rows[0].Product.ID != "near" {
 		t.Fatalf("batch arroz 1kg = %+v, want near", rows[0].Product)
+	}
+}
+
+// A qualifier in the name is no homonym by itself: "Leche de vaca" is milk and
+// "Vinagre de vino blanco" is vinegar. With the exact litre on offer, batch buys
+// it rather than a cheaper half litre or a dearer litre of another brand.
+func TestEroskiBatchKeepsQualifiedExactSize(t *testing.T) {
+	cases := []struct{ page, term, want string }{
+		{"eroski_synthetic_leche_vaca.html", "leche 1 L", "900301"},
+		{"eroski_synthetic_leche_vaca.html", "leche 1 litro", "900301"},
+		// The archived guest search from T3 (#14), not a synthetic page.
+		{"eroski_archived_vinagre.html", "vinagre 1 L", "318410"},
+		{"eroski_archived_vinagre.html", "vinagre 1 litro", "318410"},
+	}
+	for _, tc := range cases {
+		var rows []batchRow
+		runPage(t, tc.page, &rows, "batch", tc.term, "--json", "--candidates", "10")
+		got := ""
+		if rows[0].Product != nil {
+			got = rows[0].Product.ID
+		}
+		if got != tc.want {
+			t.Errorf("batch %q on %s = %q, want %q; candidates %+v", tc.term, tc.page, got, tc.want, rows[0].Candidates)
+		}
+	}
+}
+
+// A range says neither the exact size nor what the price buys. "tomate 1kg"
+// keeps main's pick, the 900 g tray at €2/kg, over an 800-1000 g tray read as
+// exactly 1 kg; and a tray of "entre 4 y 6" kiwis is no count of six.
+func TestEroskiBatchRangesAreNotExact(t *testing.T) {
+	for term, want := range map[string]string{
+		"tomate 1kg":      "900402",
+		"kiwi 6 unidades": "900202",
+	} {
+		var rows []batchRow
+		runJSON(t, &rows, "batch", term, "--json", "--candidates", "10")
+		got := ""
+		if rows[0].Product != nil {
+			got = rows[0].Product.ID
+		}
+		if got != want {
+			t.Errorf("batch %q = %q, want %q; candidates %+v", term, got, want, rows[0].Candidates)
+		}
 	}
 }
