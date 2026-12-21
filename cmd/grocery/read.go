@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/jgalea/grocery-cli/internal/match"
 	"github.com/jgalea/grocery-cli/internal/store"
@@ -15,7 +16,17 @@ func cmdSearch(args []string) error {
 	limit := fs.Int("limit", 0, "max products to return")
 	eco := fs.Bool("eco", false, "only ecological products (where supported)")
 	cheapest := fs.Bool("cheapest", false, "rank by unit price (€/kg·L·u); mark the cheapest per unit")
+	exactID := fs.Bool("exact-id", false, "search for one product ID and keep only the hit with exactly that ID (eroski)")
 	parseFlags(fs, args)
+	if *exactID {
+		if *eco || *cheapest {
+			return fmt.Errorf("--exact-id does not combine with --eco or --cheapest")
+		}
+		if len(fs.Args()) != 1 || fs.Args()[0] == "" || strings.ContainsFunc(fs.Args()[0], unicode.IsSpace) {
+			return fmt.Errorf("usage: grocery search --exact-id <id>")
+		}
+		return searchExactID(cf, fs.Args()[0])
+	}
 
 	term := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if term == "" {
@@ -44,6 +55,56 @@ func cmdSearch(args []string) error {
 		return nil
 	}
 	printHits(hits, winners, *cheapest)
+	return nil
+}
+
+// exactIDMatcher is a store that can pick an exact product ID out of the hits
+// of its own search.
+type exactIDMatcher interface {
+	ExactID(hits []store.Hit, id string) (*store.Hit, error)
+}
+
+// exactIDResult is the outcome of `search --exact-id`. "found_on_first_page"
+// carries the hit as that page showed it; "unconfirmed_on_first_page" means
+// the ID was not on the page, not that the store lacks it.
+type exactIDResult struct {
+	ID     string     `json:"id"`
+	Status string     `json:"status"`
+	Hit    *store.Hit `json:"hit,omitempty"`
+}
+
+// searchExactID runs the store's normal Search with the ID as the term, once
+// and without a limit, so the filter sees every hit of that first page.
+func searchExactID(cf *common, id string) error {
+	st, err := newStore(cf)
+	if err != nil {
+		return err
+	}
+	m, ok := st.(exactIDMatcher)
+	if !ok {
+		return fmt.Errorf("store %q doesn't support --exact-id", st.Key())
+	}
+	hits, err := st.Search(id, 0, false)
+	if err != nil {
+		return storeErr(st, err)
+	}
+	hit, err := m.ExactID(hits, id)
+	if err != nil {
+		return err
+	}
+	res := exactIDResult{ID: id, Status: "unconfirmed_on_first_page", Hit: hit}
+	if hit != nil {
+		res.Status = "found_on_first_page"
+	}
+	if done, err := emitStructured(cf, res); done {
+		return err
+	}
+	if hit == nil {
+		fmt.Printf("ID %s unconfirmed: not on the first search page (this does not mean it is missing from the catalog)\n", id)
+		return nil
+	}
+	fmt.Println("  " + hitLine(*hit))
+	fmt.Println("  (as shown on the first search page; not your zone's price or stock)")
 	return nil
 }
 
