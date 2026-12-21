@@ -54,27 +54,45 @@ Esta secuencia es la que cerraría el segundo criterio de #1. No se ha ejecutado
 - Acceso del cliente comprobado sin sortear controles. Si hay 403, captcha o error de sesión, la prueba no empieza.
 - Ritmo de una petición por segundo como máximo y un presupuesto de unas diez peticiones en total.
 - Fuera de checkout en todo momento.
+- Todo en una única sesión. Una reversión hecha en otra sesión no cuenta como prueba válida.
 
 **Secuencia**
 
 1. Validar la sesión con una lectura autenticada.
 2. Leer la cesta y guardar el estado inicial: pares (ID, cantidad) y total.
-3. Leer la ficha del ID de prueba y comprobar ID, precio y disponibilidad.
+3. Resolver el producto partiendo solo del ID, sin nombre ni enlace previo. Comprobar que la respuesta corresponde a ese ID y verificar la tienda o zona aplicable, el precio de esa zona y la disponibilidad.
 4. Añadir una unidad del ID de prueba.
 5. Leer la cesta: el ID aparece con cantidad 1 y el resto de líneas no cambia.
 6. Retirar esa unidad desde la cesta, fuera de checkout.
 7. Leer la cesta: el estado coincide con el inicial.
 8. Validar de nuevo la sesión.
 
-**Reglas de corte**
+El alta del paso 4 solo se envía si los pasos 1 a 3 se han verificado por completo. Si falla o queda sin verificar cualquiera de ellos (sesión, cesta inicial, resolución por ID, zona, precio o disponibilidad), la prueba se detiene antes de escribir y la prueba de escritura queda pendiente. No se usa la búsqueda por nombre ni otro enlace para completar la resolución.
 
-- Ante cualquier respuesta inesperada, se lee la cesta antes de hacer nada más. Si el ID de prueba quedó dentro, se retira y se vuelve a leer. Después se para.
-- Nunca se repite una escritura sin leer antes la cesta. Las respuestas HTTP 500 vistas en las capturas hacen obligatoria esta regla.
-- Si la sesión caduca a mitad de la prueba, se para y se documenta. La reversión se hace con una sesión nueva en esa misma jornada y se verifica leyendo la cesta.
+**Paradas de acceso: 403 o captcha**
+
+- Si cualquier respuesta es un 403 o un captcha, la prueba se detiene en esa respuesta. No se envía ninguna otra petición, ni siquiera una lectura de la cesta, y no hay reintentos.
+- Si ocurre antes del paso 4, no se ha escrito nada y la prueba queda pendiente.
+- Si ocurre después de enviar el alta o la retirada, el estado de la cesta queda incierto. Se registra así y se avisa al operador. El agente no intenta recuperar nada.
+
+**Expiración de la sesión**
+
+- Si la sesión caduca, la prueba se detiene. No se inicia otra sesión para continuarla ni para revertirla dentro de la prueba.
+- Si la sesión caduca antes del paso 4, la prueba queda pendiente.
+- Si caduca después de enviar una escritura que pudo aplicarse, y no se puede comparar la cesta con el estado inicial en esa misma sesión, el estado queda incierto. Se registra así, se detiene la prueba y se avisa al operador. Lo que se haga después lo decide el operador y no forma parte de esta prueba.
+
+**Fallos verificables sin bloqueo**
+
+Son respuestas inesperadas, como un HTTP 500 o una respuesta que no se puede interpretar, con la sesión aún válida y sin 403 ni captcha.
+
+- Antes del paso 4: la prueba se detiene y queda pendiente. No hay nada que revertir.
+- Después de una escritura: se lee la cesta una vez en la misma sesión antes de hacer nada más. Nunca se repite una escritura sin esa lectura; los HTTP 500 vistos en las capturas hacen obligatoria esta regla.
+- Si esa lectura muestra el ID de prueba en la cesta, solo se permite la retirada planificada del paso 6, una vez, seguida de la lectura del paso 7. No hay reintentos ni recuperación automática.
+- Si la lectura falla, o la retirada no deja la cesta igual que al inicio, el estado queda incierto: se registra, se detiene la prueba y se avisa al operador.
 
 **Informe en #1**
 
-Solo códigos de estado, el ID de prueba, si la cesta final coincide con la inicial y el número de líneas. Sin contenido de la cesta, sin nombres de productos de Brais y sin datos personales.
+Solo códigos de estado, el ID de prueba, el paso en que terminó la prueba, el resultado (completada, pendiente o estado incierto), si la cesta final coincide con la inicial y el número de líneas. Sin contenido de la cesta, sin nombres de productos de Brais y sin datos personales.
 
 ## 6. Sesión y expiración
 
@@ -112,5 +130,6 @@ En todos los escenarios, el riesgo principal sigue siendo el acceso. Los cambios
 ## 9. Qué falta para cerrar T0
 
 - [ ] Evidencia reproducible del cliente, no del navegador, de búsqueda con precios de la zona y de lectura de la cesta.
-- [ ] La prueba de la sección 5, autorizada, ejecutada y revertida, con la cesta final igual a la inicial.
+- [ ] Resolución de un producto partiendo solo de su ID, con la tienda o zona, el precio y la disponibilidad aplicables verificados antes de cualquier alta.
+- [ ] La prueba de la sección 5, autorizada, ejecutada en una única sesión y revertida en esa misma sesión, con la cesta final igual a la inicial. Si no se verifica un requisito previo, la prueba de escritura sigue pendiente; un estado incierto no cuenta como prueba superada.
 - [ ] Este documento actualizado con la duración real de la sesión, la señal de tienda y zona, el comportamiento ante falta de stock y la estimación definitiva de H2.
