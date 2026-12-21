@@ -141,10 +141,24 @@
   if (contenedores.length !== 1) {
     return marcado("No se encuentra el contenedor de líneas de la cesta.");
   }
-  const lineas = todos(contenedores[0], "div.shopping-cart-item");
-  if (todos(document, "div.shopping-cart-item").length !== lineas.length) {
+  const filas = todos(contenedores[0], "div.shopping-cart-item");
+  if (todos(document, "div.shopping-cart-item").length !== filas.length) {
     return marcado("Hay líneas de cesta fuera del contenedor.");
   }
+  // Solo cuentan y se leen las filas que la página muestra. Una fila está
+  // oculta si ella o un antecesor lleva una marca de las de la sesión o si
+  // su estilo calculado la quita (display: none en ella o en un antecesor,
+  // visibility hidden o collapse). La posición no importa: una fila fuera
+  // de la parte visible de la ventana sigue contando.
+  const filaVisible = (fila) => {
+    for (let el = fila; el; el = el.parentElement) {
+      if (oculto(el) || getComputedStyle(el).display === "none") {
+        return false;
+      }
+    }
+    return getComputedStyle(fila).visibility === "visible";
+  };
+  const lineas = filas.filter(filaVisible);
   // En una cesta real el contador de la cabecera superaba las líneas
   // visibles sin coincidir con la suma de cantidades, así que no se sabe qué
   // cuenta. Con más contador que líneas solo se ofrece una vista parcial;

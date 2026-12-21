@@ -76,6 +76,15 @@ const cambiaTodos = (base, de, a) => {
   return r;
 };
 
+// Abre una fila de cesta; SEGUNDA es la apertura de la segunda fila.
+const SEGUNDA = '<div class="row shopping-cart-item">\n    <div class="shopping-cart-item-content">\n      <div class="col col-xs-2 product-image product-image-900002';
+const ocultarFila = (base, n, atributo) => {
+  const marca = '<div class="row shopping-cart-item">';
+  const partes = base.split(marca);
+  assert.equal(partes.length, 3, "la fixture debería tener dos filas");
+  return partes[0] + (n === 1 ? `<div ${atributo} class="row shopping-cart-item">` : marca) + partes[1] + (n === 2 ? `<div ${atributo} class="row shopping-cart-item">` : marca) + partes[2];
+};
+
 const LINEAS = [
   { id: "9000001", nombre: "Garbanzo cocido ficticio 400 g", cantidad: "1", importe: "1,35", porUnidad: true },
   { id: "900002", nombre: "Pan de molde ficticio 450 g", cantidad: "3", importe: "2,75", porUnidad: false },
@@ -103,6 +112,16 @@ const casos = [
   ["contador una línea por encima", CESTA, () => cambia(dos, '<span class="shopping-carts-lines">2</span>', '<span class="shopping-carts-lines">3</span>'), { estado: "parcial", lineas: LINEAS }],
   ["contador menor que las líneas", CESTA, () => cambia(dos, '<span class="shopping-carts-lines">2</span>', '<span class="shopping-carts-lines">1</span>'), { estado: "marcado" }],
   ["contador positivo sin líneas", CESTA, () => cambia(vacia, '<span class="shopping-carts-lines">0</span>', '<span class="shopping-carts-lines">2</span>'), { estado: "marcado" }],
+  // Filas ocultas: no cuentan ni se leen.
+  ["segunda fila con hidden", CESTA, () => ocultarFila(dos, 2, "hidden"), { estado: "parcial", lineas: [LINEAS[0]] }],
+  ["primera fila con aria-hidden", CESTA, () => ocultarFila(dos, 1, 'aria-hidden="true"'), { estado: "parcial", lineas: [LINEAS[1]] }],
+  ["segunda fila con clase d-none", CESTA, () => cambia(dos, SEGUNDA, SEGUNDA.replace("shopping-cart-item", "shopping-cart-item d-none")), { estado: "parcial", lineas: [LINEAS[0]] }],
+  ["segunda fila dentro de un antecesor display none", CESTA, () => cambia(cambia(dos, SEGUNDA, `<div style="display:none">${SEGUNDA}`), "  </div>\n</div>\n</div></div></div>", "  </div>\n</div>\n</div>\n</div></div></div>"), { estado: "parcial", lineas: [LINEAS[0]] }],
+  ["segunda fila oculta solo por CSS", CESTA, () => cambia(cambia(dos, "</head>", "<style>.x-oculta{display:none}</style></head>"), SEGUNDA, SEGUNDA.replace("shopping-cart-item", "shopping-cart-item x-oculta")), { estado: "parcial", lineas: [LINEAS[0]] }],
+  ["segunda fila con visibility hidden por CSS", CESTA, () => cambia(cambia(dos, "</head>", "<style>.x-invisible{visibility:hidden}</style></head>"), SEGUNDA, SEGUNDA.replace("shopping-cart-item", "shopping-cart-item x-invisible")), { estado: "parcial", lineas: [LINEAS[0]] }],
+  ["ambas filas ocultas", CESTA, () => cambiaTodos(dos, '<div class="row shopping-cart-item">', '<div hidden class="row shopping-cart-item">'), { estado: "marcado" }],
+  ["contenedor de líneas inerte", CESTA, () => cambia(dos, '<div class="shopping-cart-content">', '<div class="shopping-cart-content" inert>'), { estado: "marcado" }],
+  ["fila fuera de la ventana pero visible", CESTA, () => cambia(dos, SEGUNDA, `<div style="height:5000px"></div>${SEGUNDA}`), { estado: "cesta", lineas: LINEAS, total: "4,10" }],
   ["vista parcial con una línea mal formada", CESTA, () => cambia(fixture("cart_partial.html"), 'data-productid="900002"', 'data-productid="900003"'), { estado: "marcado" }],
   ["contador ilegible", CESTA, () => cambia(dos, '<span class="shopping-carts-lines">2</span>', '<span class="shopping-carts-lines">dos</span>'), { estado: "marcado" }],
   ["totales distintos", CESTA, () => cambia(dos, '<span class="shopping-cart-inactive"><span class="price"><span>4,10', '<span class="shopping-cart-inactive"><span class="price"><span>4,20'), { estado: "marcado" }],
