@@ -11,7 +11,7 @@
 //
 // Ante cualquier duda devuelve un estado distinto de «cesta» y de «vacia»,
 // con un motivo fijo que no cita nada de la página.
-(() => {
+globalThis.leerCestaActual = () => {
   "use strict";
 
   const resultado = (estado, extra) => Object.assign({ estado }, extra);
@@ -192,4 +192,5 @@
   // En la vista parcial el total de la cabecera puede incluir líneas que no
   // se ven, así que no se devuelve.
   return parcial ? resultado("parcial", { lineas: leidas }) : resultado("cesta", { lineas: leidas, total });
-})();
+};
+leerCestaActual();

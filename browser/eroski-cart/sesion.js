@@ -63,3 +63,37 @@ globalThis.sesionEroski = function sesionEroski() {
   }
   return { estado: "ok" };
 };
+
+// Solo controles visibles, habilitados y dentro del formulario del producto.
+globalThis.controlDisponible = (control, ruta) => {
+  const form = control.closest("form");
+  if (!form) return false;
+  const destino = new URL(form.action);
+  if (destino.origin !== location.origin ||
+      !(destino.pathname === location.pathname || destino.pathname.startsWith(ruta + ".")) ||
+      destino.username || destino.password || destino.hash) return false;
+  for (let e = control; e; e = e.parentElement) {
+    const estilo = getComputedStyle(e);
+    if (globalThis.ocultoEnMarcado(e) || e.matches('[disabled],:disabled,.disabled,[aria-disabled="true" i]') ||
+        estilo.opacity === "0" || estilo.visibility !== "visible" || estilo.pointerEvents === "none") return false;
+  }
+  const rect = control.getBoundingClientRect();
+  return rect.width > 1 && rect.height > 1;
+};
+
+
+// Rechaza formularios o controles dentro de otro bloque de producto.
+globalThis.controlDelProducto = (control, bloque, id) => {
+  const selector = '[id^="item-list-"],[id^="item-basket-"]';
+  const marco = ".product-item-sheet,.shopping-cart-item";
+  if (!bloque || control.closest(selector) !== bloque || bloque.parentElement.closest(selector) ||
+      bloque.querySelector(selector) || control.closest(marco) !== bloque.closest(marco) ||
+      document.querySelectorAll("#" + CSS.escape(bloque.id)).length !== 1) return false;
+  const atributos = ["data-productid","data-product-id"];
+  const alcance = bloque.closest(marco);
+  if (!alcance) return false;
+  for (const e of [alcance, ...alcance.querySelectorAll("[data-productid],[data-product-id]")]) {
+    if (atributos.some(attr => e.hasAttribute(attr) && e.getAttribute(attr) !== id)) return false;
+  }
+  return true;
+};

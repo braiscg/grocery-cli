@@ -53,3 +53,12 @@ globalThis.lecturaParaExportar = function lecturaParaExportar(r) {
 globalThis.textoDeLectura = function textoDeLectura(lectura) {
   return JSON.stringify(lectura, null, 2) + "\n";
 };
+
+// Chrome puede cambiar el orden de las claves al cruzar el mundo aislado.
+globalThis.mismaLectura = (a, b) => {
+  function ordenar(_, valor) {
+    if (!valor || typeof valor !== "object" || Array.isArray(valor)) return valor;
+    return Object.fromEntries(Object.keys(valor).sort().map(k => [k, valor[k]]));
+  }
+  return JSON.stringify(a, ordenar) === JSON.stringify(b, ordenar);
+};

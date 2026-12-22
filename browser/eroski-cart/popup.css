@@ -10,3 +10,4 @@ td.num, th.num { text-align: right; white-space: nowrap; }
 button { margin-top: 4px; }
 .guardar { margin-top: 8px; }
 a.boton { display: inline-block; padding: 4px 10px; border: 1px solid #1b7f3b; border-radius: 3px; color: #1b7f3b; text-decoration: none; font-weight: 600; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; }

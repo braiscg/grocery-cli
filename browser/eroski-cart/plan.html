@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="es">
+  <meta charset="utf-8" /><title>Preparar cesta</title
+  ><link rel="stylesheet" href="popup.css" />
+  <h1>Preparar cesta</h1>
+  <p>
+    Abre y actualiza la cesta y las fichas exactas en esta ventana. Pulsa el
+    icono del complemento en cada una para conceder lectura. Mantén una sola
+    cesta y evita cambios en otros dispositivos.
+  </p>
+  <label
+    >Objetivos (ID y cantidad por línea)<br /><textarea
+      id="lista"
+      rows="5"
+    ></textarea>
+  </label>
+  <p>
+    <label
+      >Tienda o zona visible (sin dirección personal) <input id="tienda"
+    /></label>
+  </p>
+  <label
+    >Techo de la cesta en euros <input id="techo" placeholder="12,00"
+  /></label>
+  <p><button id="simular">Simular</button></p>
+  <pre id="informe" aria-live="polite"></pre>
+  <label
+    ><input type="checkbox" id="confirmar" /> He comprobado ahora la misma
+    tienda, formato, venta por unidades y stock suficiente en todas las fichas
+    propuestas. Apruebo estos aumentos y el techo mostrado.</label
+  >
+  <p>
+    <button disabled id="aplicar">Aplicar propuesta</button>
+    <button hidden id="actualizada">He recargado la cesta con Ctrl+Mayús+R</button>
+    <button disabled id="restaurada">Sigo en la misma sesión: comprobar restauración</button>
+  </p>
+  <script src="cesta-url.js"></script>
+  <script src="ficha-url.js"></script>
+  <script src="exportar.js"></script>
+  <script src="plan.js"></script>
+</html>
