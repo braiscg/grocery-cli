@@ -10,6 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/jgalea/grocery-cli/internal/cartguard"
 	"github.com/jgalea/grocery-cli/internal/match"
 	"github.com/jgalea/grocery-cli/internal/registry"
 	"github.com/jgalea/grocery-cli/internal/store"
@@ -60,9 +61,8 @@ func newMCPServer() *mcp.Server {
 
 	cartDesc := "Only for stores with cart support (see stores). Fills the cart but never places an order — the user reviews and pays in the browser."
 	mcp.AddTool(srv, &mcp.Tool{Name: "cart_get", Description: "Show the current cart. " + cartDesc}, toolCartGet)
-	mcp.AddTool(srv, &mcp.Tool{Name: "cart_add", Description: "Add a product to the cart (optional qty, default 1; optional max EUR safety cap). " + cartDesc}, toolCartAdd)
-	mcp.AddTool(srv, &mcp.Tool{Name: "cart_set", Description: "Set absolute quantity for a cart line (qty 0 removes it). " + cartDesc}, toolCartSet)
-	mcp.AddTool(srv, &mcp.Tool{Name: "cart_clear", Description: "Empty the cart. " + cartDesc}, toolCartClear)
+	mcp.AddTool(srv, &mcp.Tool{Name: "cart_add", Description: "Add a product to the cart (optional qty, default 1; optional max safety cap, which also refuses a price it cannot verify). The cart is read before and after; a result that does not match is reported, never retried. " + cartDesc}, toolCartAdd)
+	mcp.AddTool(srv, &mcp.Tool{Name: "cart_set", Description: "Set absolute quantity for a cart line (qty is required; 0 removes it). Same checks as cart_add. " + cartDesc}, toolCartSet)
 
 	return srv
 }
@@ -83,7 +83,8 @@ func mcpFail(err error) (*mcp.CallToolResult, any, error) {
 	return res, nil, nil
 }
 
-func mcpStore(key, lang string) (store.Store, error) {
+// mcpStore resolves a store key. Tests replace it with an in-memory store.
+var mcpStore = func(key, lang string) (store.Store, error) {
 	return registry.Get(key, lang, stderrLogf)
 }
 
@@ -354,11 +355,11 @@ func toolCartGet(_ context.Context, _ *mcp.CallToolRequest, in mcpCartStoreArgs)
 }
 
 type mcpCartMutateArgs struct {
-	Store string  `json:"store" jsonschema:"store key"`
-	ID    string  `json:"id" jsonschema:"product id"`
-	Qty   float64 `json:"qty,omitempty" jsonschema:"quantity (default 1 for add; 0 removes for set)"`
-	Max   float64 `json:"max,omitempty" jsonschema:"refuse if line cost exceeds this EUR amount"`
-	Lang  string  `json:"lang,omitempty" jsonschema:"catalog language"`
+	Store string   `json:"store" jsonschema:"store key"`
+	ID    string   `json:"id" jsonschema:"product id"`
+	Qty   *float64 `json:"qty,omitempty" jsonschema:"quantity: omitted means 1 for add; set needs it, and 0 removes the line"`
+	Max   float64  `json:"max,omitempty" jsonschema:"refuse if line cost exceeds this amount (cart currency) or the price cannot be verified"`
+	Lang  string   `json:"lang,omitempty" jsonschema:"catalog language"`
 }
 
 func toolCartAdd(_ context.Context, _ *mcp.CallToolRequest, in mcpCartMutateArgs) (*mcp.CallToolResult, any, error) {
@@ -377,43 +378,19 @@ func mcpCartMutate(in mcpCartMutateArgs, op string) (*mcp.CallToolResult, any, e
 	if err != nil {
 		return mcpFail(err)
 	}
-	qty := in.Qty
-	if qty == 0 && op == "add" {
-		qty = 1
+	qty := 1.0
+	switch {
+	case in.Qty != nil:
+		qty = *in.Qty
+	case op == "set":
+		return mcpFail(fmt.Errorf("qty is required for cart_set (0 removes the line)"))
 	}
-	if in.Max > 0 && qty > 0 {
-		if pd, e := st.Product(in.ID); e == nil {
-			if cost := pd.Price * qty; cost > in.Max {
-				return mcpFail(fmt.Errorf("refused: %s × %s = %.2f exceeds max %.2f", pd.Name, fmtQty(qty), cost, in.Max))
-			}
-		}
+	cart, err := cartguard.Write(st, ca, cartguard.Request{Op: cartguard.Op(op), ID: in.ID, Qty: qty, Max: in.Max})
+	if err != nil {
+		return mcpFail(err)
 	}
-	var cart *store.Cart
 	if op == "add" {
-		cart, err = ca.CartAdd(in.ID, qty)
-		if err == nil {
-			recordCartAdd(st, in.ID, qty, cart)
-		}
-	} else {
-		cart, err = ca.CartSet(in.ID, qty)
-	}
-	if err != nil {
-		return mcpFail(err)
-	}
-	return mcpJSON(cart)
-}
-
-func toolCartClear(_ context.Context, _ *mcp.CallToolRequest, in mcpCartStoreArgs) (*mcp.CallToolResult, any, error) {
-	if in.Store == "" {
-		return mcpFail(fmt.Errorf("store is required"))
-	}
-	ca, _, err := mcpCarter(in.Store, in.Lang)
-	if err != nil {
-		return mcpFail(err)
-	}
-	cart, err := ca.CartClear()
-	if err != nil {
-		return mcpFail(err)
+		recordCartAdd(st, in.ID, qty, cart)
 	}
 	return mcpJSON(cart)
 }

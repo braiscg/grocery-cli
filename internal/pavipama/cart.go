@@ -244,6 +244,17 @@ func (l paviCartLine) key() string {
 	return l.ID
 }
 
+// aliases are the other ids lineFor accepts for this line besides key().
+func (l paviCartLine) aliases() []string {
+	var out []string
+	for _, id := range []string{l.Barcode, l.Ref, l.ID} {
+		if id != "" && id != l.key() {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 type paviCart struct {
 	ID       string         `json:"id"`
 	StoreID  string         `json:"storeId"`
@@ -259,10 +270,11 @@ func (pc *paviCart) toStore() *store.Cart {
 	}
 	for _, l := range pc.Items {
 		out.Lines = append(out.Lines, store.CartLine{
-			ID:    l.key(),
-			Name:  strings.TrimSpace(l.Description),
-			Qty:   l.qty(),
-			Price: l.unitPrice(),
+			ID:      l.key(),
+			Name:    strings.TrimSpace(l.Description),
+			Qty:     l.qty(),
+			Price:   l.unitPrice(),
+			Aliases: l.aliases(),
 		})
 		out.Count++
 	}

@@ -137,7 +137,8 @@ COMMANDS:
 CART (stores with account support, e.g. mercadona — you log in yourself):
   login [--user email]      log in with your OWN account (password read hidden, never stored)
   cart [get]                show your cart
-  cart add <id> [qty]       add to cart (--max <eur> refuses an over-cap line)
+  cart add <id> [qty]       add to cart (--max <amount> refuses an over-cap line
+                            or one whose price cannot be verified)
   cart set <id> [qty]       set absolute qty (0 removes)
   cart clear                empty the cart
                             (the CLI fills the cart; you review and pay in the browser)
