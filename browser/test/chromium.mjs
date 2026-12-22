@@ -755,7 +755,7 @@ await prueba("plan local: aprobación, revalidación, alta, aumento y recuperaci
     div.id = "item-list-9000003";
     div.innerHTML = '<form><input class="quantity" value="1"><a class="update toAddProduct">Añadir</a></form>';
     document.querySelector(".product-item-sheet").append(div);
-    div.querySelector("a").onclick = () => document.body.dataset.altas = "1";
+    div.querySelector("a").onclick = () => document.body.dataset.altas = String(Number(document.body.dataset.altas || 0) + 1);
     </script></body>`);
   await conCopiaConHost({[RUTA_FICHA]:ficha,[ruta]:otra,"/es/mycart/?basketType=ALI":dos}, async (context,id) => {
     const cart = await context.newPage(), product = await context.newPage(), alta = await context.newPage();
@@ -797,6 +797,24 @@ await prueba("plan local: aprobación, revalidación, alta, aumento y recuperaci
       await cart.reload();
       await plan.locator("#actualizada").click();
     }
+    async function recuperar(html) {
+      await plan.locator("#restaurada").click();
+      await plan.locator("#actualizada").waitFor();
+      if (html !== undefined) {
+        await cart.route(CESTA, route=>route.fulfill({contentType:"text/html", body:html}),{times:1});
+        await cart.reload();
+      }
+      await plan.locator("#actualizada").click();
+      await plan.waitForFunction(()=>!document.querySelector("#simular").disabled);
+    }
+    const conAlta = await cart.evaluate(() => {
+      const doc = document.documentElement.cloneNode(true);
+      const fila = doc.querySelector(".shopping-cart-item");
+      fila.insertAdjacentHTML("afterend",fila.outerHTML.replaceAll("9000001","9000003"));
+      doc.querySelector(".shopping-carts-lines").textContent="3";
+      for (const e of doc.querySelectorAll(".shopping-cart__totalprice .price > span:first-child")) e.textContent="5,45";
+      return "<!doctype html>"+doc.outerHTML;
+    });
     // La ficha indica que se añadió el ID, pero al recargar la tienda devuelve la cesta inicial.
     await plan.locator("#lista").fill("9000003");
     await simular();
@@ -807,8 +825,27 @@ await prueba("plan local: aprobación, revalidación, alta, aumento y recuperaci
     await plan.locator("#actualizada").click();
     await plan.waitForFunction(()=>document.querySelector("#informe").textContent.includes("Resultado ambiguo"));
     assert.doesNotMatch(await informe.innerText(), /resto de cesta verificados/);
-    await plan.locator("#restaurada").click();
-    await plan.waitForFunction(()=>document.querySelector("#informe").textContent.includes("Restauración verificada"));
+    await recuperar(); // La lectura ya consumida se rechaza.
+    assert.doesNotMatch(await informe.innerText(), /Restauración verificada/);
+    await recuperar(dos); // Una línea base fresca tampoco descarta el alta demorada.
+    assert.match(await informe.innerText(), /escritura sigue bloqueada/);
+    await simular();
+    assert.equal(await plan.locator("#aplicar").isDisabled(),true);
+    await recuperar(dos);
+    assert.match(await informe.innerText(), /escritura sigue bloqueada/);
+    assert.equal(await alta.locator("body").getAttribute("data-altas"),"1");
+    await recuperar(conAlta);
+    assert.match(await informe.innerText(), /Efecto del intento confirmado/);
+    // Retirada provisional: la pantalla parece restaurada, la aplicación sigue devolviendo la unidad.
+    await cart.locator("#item-basket-9000003").evaluate(e=>e.closest(".shopping-cart-item").remove());
+    await cart.locator(".shopping-carts-lines").evaluate(e=>e.textContent="2");
+    await cart.locator(".shopping-cart__totalprice .price > span:first-child").evaluateAll(es=>es.forEach(e=>e.textContent="4,10"));
+    await recuperar();
+    assert.doesNotMatch(await informe.innerText(), /Restauración verificada/);
+    await recuperar(conAlta);
+    assert.match(await informe.innerText(), /La cesta difiere de la inicial/);
+    await recuperar(dos);
+    assert.match(await informe.innerText(), /Restauración verificada/);
     await alta.reload();
     await plan.locator("#lista").fill("9000001 2\n9000003 1");
     await plan.locator("#techo").fill("5,00");
@@ -860,8 +897,11 @@ await prueba("plan local: aprobación, revalidación, alta, aumento y recuperaci
     assert.match(await reabierto.locator("#informe").innerText(),/restauración del intento pendiente/);
     await reabierto.close();
     await cart.reload();
-    await plan.locator("#restaurada").click();
-    await plan.waitForFunction(()=>document.querySelector("#informe").textContent.includes("Restauración verificada"));
+    const conAumento = dos.replace('value="1"', 'value="2"').replace('data-current-quantity="1"', 'data-current-quantity="2"').replaceAll("4,10","5,45");
+    await recuperar(conAumento);
+    assert.match(await informe.innerText(), /Efecto del intento confirmado/);
+    await recuperar(dos);
+    assert.match(await informe.innerText(), /Restauración verificada/);
     await plan.locator("#lista").fill("9000001 2\n9000003 1");
     await plan.locator("#tienda").fill("Tienda ficticia");
     await plan.locator("#techo").fill("9,00");
@@ -886,11 +926,16 @@ await prueba("plan local: aprobación, revalidación, alta, aumento y recuperaci
     await confirmarRecargaFixture();
     await plan.waitForFunction(()=>!document.querySelector("#simular").disabled);
     assert.match(await informe.innerText(),/6,80.*verificados/);
+    const loteAplicado = await cart.content();
     await simular();
     assert.equal(await plan.locator("#aplicar").isDisabled(),true);
     await cart.reload();
-    await plan.locator("#restaurada").click();
-    await plan.waitForFunction(()=>document.querySelector("#informe").textContent.includes("Restauración verificada"));
+    await recuperar();
+    assert.match(await informe.innerText(), /Resultado incierto/);
+    await recuperar(loteAplicado);
+    assert.match(await informe.innerText(), /La cesta difiere de la inicial/);
+    await recuperar(dos);
+    assert.match(await informe.innerText(), /Restauración verificada/);
     // La primera línea y el total parecen correctos, pero cambió el precio de otra línea.
     await cart.evaluate(()=>{
       document.querySelector("#item-basket-9000001 button.bootstrap-touchspin-up").onclick=()=>{

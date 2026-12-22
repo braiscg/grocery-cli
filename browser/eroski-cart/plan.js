@@ -11,7 +11,6 @@ const exigir = (ok, mensaje) => {
 let aprobado,
   inicial,
   tabInicial,
-  documentoIntento,
   incierta = false,
   ocupado = false;
 function invalidar() {
@@ -25,7 +24,7 @@ el("confirmar").onchange = () => {
 };
 
 const claveIntento = "intento-cesta-v1";
-const apertura = Date.now();
+
 // Solo en el origen del complemento. La escritura termina antes de activar el control.
 const diario = new Promise((resolve, reject) => {
   const solicitud = indexedDB.open(claveIntento, 1);
@@ -99,6 +98,58 @@ async function cestaActualizada(tab, desde) {
     "Resultado incierto. Actualiza la pestaña de cesta y espera a que termine la recarga.",
   );
   return r.result.estado === "vacia" ? { estado: "vacia", lineas: [], total: "0,00" } : r.result;
+}
+async function pedirRecarga(tab) {
+  exigir(esUrlDeCestaEroski((await chrome.tabs.get(tab)).url), "Vuelve a la pestaña original de cesta.");
+  const [documento] = await chrome.scripting.executeScript({
+    target: { tabId: tab, frameIds: [0] },
+    world: "ISOLATED",
+    func: () => performance.timeOrigin,
+  });
+  const desde = Math.max(documento.result, Date.now() + 1);
+  el("informe").textContent +=
+    " Recarga ahora la pestaña original de cesta con Ctrl+Mayús+R, espera a que termine y vuelve aquí.";
+  const continuar = el("actualizada");
+  continuar.hidden = false;
+  try {
+    await new Promise((resolve) => {
+      continuar.onclick = () => {
+        continuar.hidden = true;
+        resolve();
+      };
+    });
+    return await cestaActualizada(tab, desde);
+  } finally {
+    continuar.hidden = true;
+    continuar.onclick = null;
+  }
+}
+
+// Las dos interpretaciones de importe admitidas en la línea modificada.
+async function huellasTrasUnidad(antes, f, n) {
+  const centimos = cents(antes.total) + cents(f.precio);
+  const euros = (v) => (v / 100).toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const otras = antes.lineas.filter((l) => l.id !== f.id);
+  const antigua = antes.lineas.find((l) => l.id === f.id);
+  const importes = new Set([antigua?.importe ?? f.precio, euros(cents(f.precio) * (n + 1))]);
+  return Promise.all(
+    [...importes].map((importe) =>
+      huella({
+        estado: "cesta",
+        total: euros(centimos),
+        lineas: [
+          ...otras,
+          {
+            id: f.id,
+            nombre: f.nombre,
+            cantidad: String(n + 1),
+            importe,
+            porUnidad: n === 0,
+          },
+        ],
+      }),
+    ),
+  );
 }
 async function lector(tab, files) {
   const [r] = await chrome.scripting.executeScript({
@@ -326,8 +377,8 @@ el("aplicar").onclick = () =>
             "La cesta o una ficha cambió. Simula de nuevo.",
           );
           exigir(cents(antes.total) + cents(f.precio) <= cents(p.techo), "Techo insuficiente.");
-          documentoIntento = Date.now();
-          await registroIntento({ tab: p.tab, base, desde: documentoIntento });
+          const efectos = await huellasTrasUnidad(antes, f, n);
+          await registroIntento({ tab: p.tab, base, efectos });
           inicial = p.base;
           tabInicial = p.tab;
           incierta = true;
@@ -344,47 +395,11 @@ el("aplicar").onclick = () =>
             });
             exigir(r.result, "Control no verificado o cesta cambiada.");
           }
-          documentoIntento = Date.now();
-          await registroIntento({ tab: p.tab, base, desde: documentoIntento });
           await pausa();
-          el("informe").textContent += " Actualiza la pestaña de cesta y vuelve aquí.";
-          const continuar = el("actualizada");
-          continuar.hidden = false;
-          await new Promise((resolve) => {
-            continuar.onclick = resolve;
-          });
-          continuar.hidden = true;
-          const despues = await cestaActualizada(p.tab, documentoIntento);
+          const despues = await pedirRecarga(p.tab);
           el("informe").textContent += ` Total leído: ${despues.total} €.`;
-          const lineas = antes.lineas.map((l) =>
-            l.id === f.id ? { ...l, cantidad: String(n + 1), porUnidad: false } : l,
-          );
-          if (n === 0)
-            lineas.push({
-              id: f.id,
-              nombre: f.nombre,
-              cantidad: "1",
-              importe: f.precio,
-              porUnidad: true,
-            });
-          const recibida = despues.lineas.find((l) => l.id === f.id);
-          // El importe de la línea puede representar precio unitario o importe por línea.
-          if (recibida && cents(recibida.importe) === cents(f.precio) * (n + 1))
-            lineas.find((l) => l.id === f.id).importe = recibida.importe;
-          if (cents(despues.total) > cents(p.techo)) {
-            throw new Parada("El total leído supera el techo aprobado.");
-          }
-          exigir(
-            despues.lineas.length === lineas.length &&
-              lineas.every((l) =>
-                igual(
-                  l,
-                  despues.lineas.find((x) => x.id === l.id),
-                ),
-              ) &&
-              cents(despues.total) === cents(antes.total) + cents(f.precio),
-            "Resultado ambiguo. Revisa y restaura antes de continuar.",
-          );
+          exigir(cents(despues.total) <= cents(p.techo), "El total leído supera el techo aprobado.");
+          exigir(efectos.includes(await huella(despues)), "Resultado ambiguo. Solicita una comprobación de solo lectura antes de tocar la cesta.");
           el("informe").textContent += " Cantidad y resto de cesta verificados.";
           antes = despues;
         }
@@ -400,8 +415,20 @@ el("restaurada").onclick = () =>
       const registro = await registroIntento();
       const tab = registro?.tab ?? tabInicial;
       exigir(Number.isInteger(tab), "No hay intento que comprobar.");
-      const actual = await cestaActualizada(tab, Math.max(apertura, registro?.desde ?? documentoIntento));
-      const coincide = registro ? (await huella(actual)) === registro.base : igual(actual, inicial);
+      const actual = await pedirRecarga(tab);
+      const leida = await huella(actual);
+      if (registro && !registro.efectoConfirmado) {
+        if (registro.efectos?.includes(leida)) {
+          await registroIntento({ ...registro, efectoConfirmado: true });
+          el("informe").textContent +=
+            `\nTotal leído: ${actual.total} €. Efecto del intento confirmado. Revisa y restaura manualmente antes de solicitar otra comprobación.`;
+        } else {
+          el("informe").textContent +=
+            `\nTotal leído: ${actual.total} €. Resultado incierto: no se ha confirmado el efecto del intento. La escritura sigue bloqueada.`;
+        }
+        return;
+      }
+      const coincide = registro ? leida === registro.base : igual(actual, inicial);
       if (coincide) {
         await registroIntento(null);
         incierta = false;

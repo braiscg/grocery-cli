@@ -1,6 +1,6 @@
 # Extensión de navegador para preparar la cesta de Eroski
 
-La versión 0.4.1 exige una recarga de cesta posterior a cada unidad y conserva un registro mínimo local del intento pendiente en el origen del complemento. Ofrece la preparación por cantidades objetivo en Chrome. El enlace del popup abre una página local, relee cesta y fichas autorizadas con el icono, presenta la propuesta y activa los controles visibles tras aprobación. El ensayo reversible, las condiciones de disponibilidad y una muestra sintética están en [LEEME.md](eroski-cart/LEEME.md). Las pruebas de Chromium incluyen la preparación del lote y paradas antes y después de un clic.
+La versión 0.4.2 exige una recarga de cesta posterior a cada unidad y otra al solicitar la comprobación de restauración y conserva un registro mínimo local del intento pendiente en el origen del complemento. Ofrece la preparación por cantidades objetivo en Chrome. El enlace del popup abre una página local, relee cesta y fichas autorizadas con el icono, presenta la propuesta y activa los controles visibles tras aprobación. El ensayo reversible, las condiciones de disponibilidad y una muestra sintética están en [LEEME.md](eroski-cart/LEEME.md). Las pruebas de Chromium incluyen la preparación del lote y paradas antes y después de un clic.
 
 ## Lectores de cesta y ficha
 
