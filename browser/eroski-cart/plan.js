@@ -24,14 +24,81 @@ el("confirmar").onchange = () => {
   el("aplicar").disabled = !(aprobado && el("confirmar").checked);
 };
 
-async function documentoCesta(tabId) {
-  const [r] = await chrome.scripting.executeScript({
-    target: { tabId, frameIds: [0] },
-    world: "ISOLATED",
-    func: () => (globalThis.esUrlDeCestaEroski?.(location.href) ? performance.timeOrigin : null),
+const claveIntento = "intento-cesta-v1";
+const apertura = Date.now();
+// Solo en el origen del complemento. La escritura termina antes de activar el control.
+const diario = new Promise((resolve, reject) => {
+  const solicitud = indexedDB.open(claveIntento, 1);
+  solicitud.onupgradeneeded = () => solicitud.result.createObjectStore("ensayo");
+  solicitud.onerror = () => reject(solicitud.error);
+  solicitud.onsuccess = () => resolve(solicitud.result);
+});
+async function registroIntento(valor) {
+  const db = await diario;
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("ensayo", valor === undefined ? "readonly" : "readwrite", { durability: "strict" });
+    const store = tx.objectStore("ensayo");
+    const op =
+      valor === undefined
+        ? store.get("pendiente")
+        : valor === null
+          ? store.delete("pendiente")
+          : store.put(valor, "pendiente");
+    tx.onabort = () => reject(tx.error);
+    tx.oncomplete = () => resolve(op.result);
   });
-  exigir(Number.isFinite(r.result), "Pestaña de cesta no verificable.");
-  return r.result;
+}
+async function sinIntento() {
+  if (await registroIntento()) {
+    incierta = true;
+    el("restaurada").disabled = false;
+    throw new Parada("Verifica primero la restauración del intento pendiente.");
+  }
+}
+async function huella(r) {
+  const lineas = [...r.lineas]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((l) => [l.id, l.nombre, l.cantidad, l.importe, l.porUnidad]);
+  const bytes = new TextEncoder().encode(JSON.stringify([r.estado, r.total, lineas]));
+  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+registroIntento()
+  .then((pendiente) => {
+    if (!pendiente) return;
+    incierta = true;
+    el("restaurada").disabled = false;
+    el("informe").textContent = "Intento pendiente. Comprueba la restauración en la misma sesión.";
+  })
+  .catch(() => {
+    el("informe").textContent = "No se puede comprobar el registro local. Escritura bloqueada.";
+  });
+async function cestaActualizada(tab, desde) {
+  await lector(tab, ["cesta-url.js", "sesion.js", "reader.js"]);
+  const [r] = await chrome.scripting.executeScript({
+    target: { tabId: tab, frameIds: [0] },
+    world: "ISOLATED",
+    func: (desde) => {
+      const nav = performance.getEntriesByType("navigation")[0];
+      if (
+        document.readyState !== "complete" ||
+        performance.timeOrigin <= desde ||
+        nav?.type !== "reload" ||
+        !nav.transferSize ||
+        nav.workerStart ||
+        (nav.responseStatus && nav.responseStatus !== 200)
+      )
+        return null;
+      return globalThis.leerCestaActual?.();
+    },
+    args: [desde],
+  });
+  exigir(
+    lecturaParaExportar(r.result),
+    "Resultado incierto. Actualiza la pestaña de cesta y espera a que termine la recarga.",
+  );
+  return r.result.estado === "vacia" ? { estado: "vacia", lineas: [], total: "0,00" } : r.result;
 }
 async function lector(tab, files) {
   const [r] = await chrome.scripting.executeScript({
@@ -63,6 +130,9 @@ function alta(ficha, ejecutar) {
     controles.length !== 1 ||
     cantidades.length !== 1 ||
     cantidades[0].value !== "1" ||
+    !globalThis.controlDelProducto(controles[0], bloques[0], ficha.id) ||
+    !globalThis.controlDelProducto(cantidades[0], bloques[0], ficha.id) ||
+    !globalThis.controlDisponible(cantidades[0], "/es/productdetail") ||
     controles[0].closest("form") !== cantidades[0].form
   )
     return false;
@@ -174,6 +244,17 @@ function pulsar(id, esperado, ejecutar) {
   if (!globalThis.mismaLectura(globalThis.leerCestaActual(), esperado)) return false;
   const botones = document.querySelectorAll(`#item-basket-${id} form button.bootstrap-touchspin-up[type=button]`);
   if (botones.length !== 1) return false;
+  const bloque = document.getElementById("item-basket-" + id);
+  if (!globalThis.controlDelProducto(botones[0], bloque, id)) return false;
+  const qty = bloque.querySelectorAll("input.quantity");
+  if (
+    qty.length !== 1 ||
+    qty[0].form !== botones[0].form ||
+    botones[0].form !== botones[0].closest("form") ||
+    !globalThis.controlDelProducto(qty[0], bloque, id) ||
+    !globalThis.controlDisponible(qty[0], "/es/mycart")
+  )
+    return false;
   const fila = botones[0].closest(".shopping-cart-item");
   if (!fila || !fila.querySelector(`#removeItemId${id}[data-productid="${id}"]`)) return false;
   const b = botones[0],
@@ -211,7 +292,7 @@ async function trabajo(fn) {
 el("simular").onclick = () =>
   trabajo(async () => {
     invalidar();
-    exigir(!incierta, "Verifica primero la restauración del intento pendiente.");
+    await sinIntento();
     el("informe").textContent = "";
     const p = await propuesta();
     el("informe").textContent = mostrar(p);
@@ -225,6 +306,8 @@ el("aplicar").onclick = () =>
     invalidar();
     await navigator.locks.request("cesta-eroski", { ifAvailable: true }, async (lock) => {
       exigir(lock, "Otra operación en curso.");
+      await sinIntento();
+      const base = await huella(p.base);
       let antes = p.base;
       for (const f of p.filas.filter((f) => f.accion === "aumentar")) {
         for (let n = f.actual; n < f.objetivo; n++) {
@@ -243,7 +326,8 @@ el("aplicar").onclick = () =>
             "La cesta o una ficha cambió. Simula de nuevo.",
           );
           exigir(cents(antes.total) + cents(f.precio) <= cents(p.techo), "Techo insuficiente.");
-          documentoIntento = await documentoCesta(p.tab);
+          documentoIntento = Date.now();
+          await registroIntento({ tab: p.tab, base, desde: documentoIntento });
           inicial = p.base;
           tabInicial = p.tab;
           incierta = true;
@@ -251,14 +335,6 @@ el("aplicar").onclick = () =>
           el("informe").textContent += `\nIntento ${f.id} → ${n + 1}. Pendiente de verificar.`;
           if (n === 0) {
             exigir(await controlAlta(f.tabFicha, f.lectura, true), "Alta sin control verificable.");
-            await pausa();
-            el("informe").textContent += " Actualiza la pestaña de cesta y vuelve aquí.";
-            const continuar = el("actualizada");
-            continuar.hidden = false;
-            await new Promise((resolve) => {
-              continuar.onclick = resolve;
-            });
-            continuar.hidden = true;
           } else {
             const [r] = await chrome.scripting.executeScript({
               target: { tabId: p.tab, frameIds: [0] },
@@ -267,9 +343,18 @@ el("aplicar").onclick = () =>
               args: [f.id, antes, true],
             });
             exigir(r.result, "Control no verificado o cesta cambiada.");
-            await pausa();
           }
-          const despues = await cesta(p.tab);
+          documentoIntento = Date.now();
+          await registroIntento({ tab: p.tab, base, desde: documentoIntento });
+          await pausa();
+          el("informe").textContent += " Actualiza la pestaña de cesta y vuelve aquí.";
+          const continuar = el("actualizada");
+          continuar.hidden = false;
+          await new Promise((resolve) => {
+            continuar.onclick = resolve;
+          });
+          continuar.hidden = true;
+          const despues = await cestaActualizada(p.tab, documentoIntento);
           el("informe").textContent += ` Total leído: ${despues.total} €.`;
           const lineas = antes.lineas.map((l) =>
             l.id === f.id ? { ...l, cantidad: String(n + 1), porUnidad: false } : l,
@@ -304,17 +389,24 @@ el("aplicar").onclick = () =>
           antes = despues;
         }
       }
+      await registroIntento(null);
       incierta = false;
     });
   });
 el("restaurada").onclick = () =>
   trabajo(async () => {
-    const actual = await cesta(tabInicial);
-    exigir(
-      (await documentoCesta(tabInicial)) !== documentoIntento,
-      "Actualiza primero la pestaña de cesta y vuelve a comprobar.",
-    );
-    if (igual(actual, inicial)) incierta = false;
-    el("informe").textContent +=
-      `\nTotal leído: ${actual.total} €. ${igual(actual, inicial) ? "Restauración verificada." : "La cesta difiere de la inicial."}`;
+    await navigator.locks.request("cesta-eroski", { ifAvailable: true }, async (lock) => {
+      exigir(lock, "Otra operación en curso.");
+      const registro = await registroIntento();
+      const tab = registro?.tab ?? tabInicial;
+      exigir(Number.isInteger(tab), "No hay intento que comprobar.");
+      const actual = await cestaActualizada(tab, Math.max(apertura, registro?.desde ?? documentoIntento));
+      const coincide = registro ? (await huella(actual)) === registro.base : igual(actual, inicial);
+      if (coincide) {
+        await registroIntento(null);
+        incierta = false;
+      }
+      el("informe").textContent +=
+        `\nTotal leído: ${actual.total} €. ${coincide ? "Restauración verificada." : "La cesta difiere de la inicial."}`;
+    });
   });
