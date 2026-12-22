@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Lector de cesta Eroski (local)",
-  "version": "0.3.0",
-  "description": "Lee, al pulsarla, la cesta o el precio de una ficha de supermercado.eroski.es en la pestaña activa. No envía nada; guarda un archivo de la cesta solo si lo pides.",
+  "version": "0.4.0",
+  "description": "Lee la cesta y fichas locales de Eroski y prepara aumentos aprobados desde Chrome.",
   "minimum_chrome_version": "102",
   "permissions": ["activeTab", "scripting"],
   "action": {

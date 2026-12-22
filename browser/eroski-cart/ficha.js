@@ -20,7 +20,7 @@
 // Ante cualquier duda devuelve un estado distinto de «ficha», con un motivo
 // fijo que no cita nada de la página. No se recalculan ofertas ni se
 // deducen tienda, zona, stock, peso ni coste final.
-(() => {
+globalThis.leerFichaActual = () => {
   "use strict";
 
   const resultado = (estado, extra) => Object.assign({ estado }, extra);
@@ -195,4 +195,5 @@
   }
 
   return resultado("ficha", { id, nombre, precio: valor, divisa: "EUR", anterior });
-})();
+};
+leerFichaActual();

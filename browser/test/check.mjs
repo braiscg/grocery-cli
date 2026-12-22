@@ -32,6 +32,8 @@ prueba("solo los ficheros previstos", () => {
     "ficha-url.js",
     "ficha.js",
     "manifest.json",
+    "plan.html",
+    "plan.js",
     "popup.css",
     "popup.html",
     "popup.js",

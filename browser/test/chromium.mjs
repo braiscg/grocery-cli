@@ -586,7 +586,7 @@ await prueba("guardar lectura: no existe para parcial, sin sesión, marcado, blo
       for (const url of [CESTA, "https://supermercado.eroski.es/es/mycart/", "https://supermercado.eroski.es/es/myorders/"]) {
         const { cesta, popup } = await abrirPopup(context, id, url);
         assert.equal(await popup.locator("#guardar").count(), 0, url);
-        assert.equal(await popup.locator("a").count(), 0, url);
+        assert.equal(await popup.locator("#salida a").count(), 0, url);
         await cesta.close();
         await popup.close();
       }
@@ -625,7 +625,7 @@ await prueba("ficha en el popup: ID, precio actual y EUR, con zona, stock y cost
     // Ni el importe anterior, ni el de referencia, ni el total de la cesta.
     assert.doesNotMatch(texto, /1,60|3,38|4,10/);
     assert.equal(await popup.locator("#guardar").count(), 0);
-    assert.equal(await popup.locator("a").count(), 0);
+    assert.equal(await popup.locator("#salida a").count(), 0);
     const html = await popup.locator("#salida").evaluate((e) => e.innerHTML);
     assert.doesNotMatch(html, /<script|itemprop|offer-now/, "el popup copió marcado de la página");
     await cesta.close();
@@ -671,7 +671,7 @@ await prueba("ficha en el popup: sin sesión, precio ambiguo, canonical discorda
         const texto = await textoPopup(popup);
         assert.match(texto, re, ruta);
         assert.doesNotMatch(texto, /Precio mostrado ahora|1,35/, ruta);
-        assert.equal(await popup.locator("a").count(), 0, ruta);
+        assert.equal(await popup.locator("#salida a").count(), 0, ruta);
         await cesta.close();
         await popup.close();
       }
@@ -739,6 +739,104 @@ await prueba("guardar lectura → grocery plan --cart: la CLI acepta lo exportad
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+await prueba("plan local: aprobación, revalidación, alta, aumento y recuperación", async () => {
+  const ruta = RUTA_FICHA.replace("9000001","9000003");
+  const otra = ficha.replaceAll("9000001","9000003").replace("</body>", `
+    <script>
+    const div = document.createElement("div");
+    div.id = "item-list-9000003";
+    div.innerHTML = '<form><input class="quantity" value="1"><a class="update toAddProduct">Añadir</a></form>';
+    document.querySelector(".product-item-sheet").append(div);
+    div.querySelector("a").onclick = () => document.body.dataset.altas = "1";
+    </script></body>`);
+  await conCopiaConHost({[RUTA_FICHA]:ficha,[ruta]:otra,"/es/mycart/?basketType=ALI":dos}, async (context,id) => {
+    const cart = await context.newPage(), product = await context.newPage(), alta = await context.newPage();
+    await cart.goto(CESTA);
+    await product.goto(FICHA);
+    await alta.goto(ORIGEN+ruta);
+    const plan = await context.newPage();
+    await plan.goto(`chrome-extension://${id}/plan.html`);
+    const informe = plan.locator("#informe");
+    await plan.locator("#lista").fill("9000001 2\n9000003 1");
+    await plan.locator("#tienda").fill("Tienda ficticia");
+    await plan.locator("#techo").fill("9,00");
+    async function simular() {
+      await plan.locator("#simular").click();
+      await plan.waitForFunction(() => !document.querySelector("#simular").disabled);
+    }
+    async function aplicar() {
+      await plan.locator("#confirmar").check();
+      await plan.locator("#aplicar").click();
+    }
+    await plan.locator("#techo").fill("5,00");
+    await simular();
+    assert.match(await informe.innerText(), /superior al techo/);
+    await plan.locator("#techo").fill("9,00");
+    await simular();
+    assert.equal(await plan.locator("#aplicar").isDisabled(),true);
+    await cart.locator(".shopping-cart__totalprice .price > span:first-child").evaluateAll(es=>es.forEach(e=>e.textContent="4,11"));
+    await aplicar();
+    await plan.waitForFunction(()=>document.querySelector("#informe").textContent.includes("Parada"));
+    assert.doesNotMatch(await informe.innerText(), /Intento/);
+    await cart.reload();
+    await simular();
+    await product.locator(".offer-now").evaluate(e=>e.textContent="1,36");
+    await aplicar();
+    await informe.getByText("La cesta o una ficha cambió.",{exact:false}).waitFor();
+    await product.reload();
+    await simular();
+    await alta.locator(".toAddProduct").evaluate(e=>e.setAttribute("aria-disabled","true"));
+    await aplicar();
+    await plan.waitForFunction(()=>document.querySelector("#informe").textContent.includes("Parada"));
+    await alta.reload();
+    await simular();
+    await cart.locator(".login-check").evaluate(e=>e.remove());
+    await aplicar();
+    await plan.waitForFunction(()=>document.querySelector("#informe").textContent.includes("Parada"));
+    await cart.reload();
+    await cart.evaluate(()=>{
+      document.querySelector("#item-basket-9000001 button.bootstrap-touchspin-up").onclick=()=>{
+        document.querySelector("#item-basket-9000001 input").setAttribute("value","2");
+        document.querySelector("#removeItemId9000001").dataset.currentQuantity="2";
+        for (const e of document.querySelectorAll(".shopping-cart__totalprice .price > span:first-child")) e.textContent="5,45";
+      };
+    });
+    await simular();
+    await aplicar();
+    await plan.locator("#actualizada").waitFor();
+    assert.match(await informe.innerText(),/5,45.*verificados/);
+    assert.equal(await alta.locator("body").getAttribute("data-altas"),"1");
+    await cart.evaluate(()=>{
+      const fila = document.querySelector(".shopping-cart-item");
+      fila.insertAdjacentHTML("afterend",fila.outerHTML.replaceAll("9000001","9000003").replace('value="2"','value="1"').replace('data-current-quantity="2"','data-current-quantity="1"'));
+      document.querySelector(".shopping-carts-lines").textContent="3";
+      for (const e of document.querySelectorAll(".shopping-cart__totalprice .price > span:first-child")) e.textContent="6,80";
+    });
+    await plan.locator("#actualizada").click();
+    await plan.waitForFunction(()=>!document.querySelector("#simular").disabled);
+    assert.match(await informe.innerText(),/6,80.*verificados/);
+    await simular();
+    assert.equal(await plan.locator("#aplicar").isDisabled(),true);
+    await cart.reload();
+    await plan.locator("#restaurada").click();
+    await plan.waitForFunction(()=>document.querySelector("#informe").textContent.includes("Restauración verificada"));
+    // La primera línea y el total parecen correctos, pero cambió el precio de otra línea.
+    await cart.evaluate(()=>{
+      document.querySelector("#item-basket-9000001 button.bootstrap-touchspin-up").onclick=()=>{
+        document.querySelector("#item-basket-9000001 input").setAttribute("value","2");
+        document.querySelector("#removeItemId9000001").dataset.currentQuantity="2";
+        for (const e of document.querySelectorAll(".shopping-cart__totalprice .price > span:first-child")) e.textContent="5,45";
+        document.querySelectorAll(".product-price-cart .price > span:first-child")[1].textContent="2,74";
+      };
+    });
+    await simular();
+    await aplicar();
+    await plan.waitForFunction(()=>document.querySelector("#informe").textContent.includes("Resultado ambiguo"));
+    await simular();
+    assert.equal(await plan.locator("#aplicar").isDisabled(),true);
+  });
 });
 
 if (fallos > 0) {

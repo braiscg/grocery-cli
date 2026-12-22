@@ -1,4 +1,8 @@
-# Extensión de navegador para leer la cesta de Eroski
+# Extensión de navegador para preparar la cesta de Eroski
+
+La versión 0.4.0 añade la preparación por cantidades objetivo en Chrome. El enlace del popup abre una página local, relee cesta y fichas autorizadas con el icono, presenta la propuesta y activa los controles visibles tras aprobación. El ensayo reversible, las condiciones de disponibilidad y una muestra sintética están en [LEEME.md](eroski-cart/LEEME.md). Las pruebas de Chromium incluyen la preparación del lote y paradas antes y después de un clic.
+
+## Lectores de cesta y ficha
 
 `eroski-cart/` es un complemento de Chrome y Edge (Manifest V3) que lee la cesta de la pestaña activa cuando Brais pulsa el icono, con la sesión que él mismo ha iniciado. Es la entrega parcial de #7 autorizada por Brais: lectura, sin login, sin escrituras y sin red. Desde la versión 0.2.0, con una cesta completa ofrece «Guardar lectura»: una descarga local, solo al pulsarla, en el formato que lee `grocery --store eroski plan --cart` (ver `docs/eroski/plan-desde-cesta.md`). Desde la 0.3.0, el mismo clic en la ficha de un producto (`/es/productdetail/<id>-<slug>/`) muestra el ID, el precio que la ficha marca como actual y EUR, con tienda o zona, stock y coste final como pendientes; esa lectura solo se muestra, no se guarda ni pasa al plan (entrega parcial de #5 hacia #8). Las instrucciones de uso están en [`eroski-cart/LEEME.md`](eroski-cart/LEEME.md).
 

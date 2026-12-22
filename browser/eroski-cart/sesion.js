@@ -63,3 +63,20 @@ globalThis.sesionEroski = function sesionEroski() {
   }
   return { estado: "ok" };
 };
+
+// Solo controles visibles, habilitados y dentro del formulario del producto.
+globalThis.controlDisponible = (control, ruta) => {
+  const form = control.closest("form");
+  if (!form) return false;
+  const destino = new URL(form.action);
+  if (destino.origin !== location.origin ||
+      !(destino.pathname === location.pathname || destino.pathname.startsWith(ruta + ".")) ||
+      destino.username || destino.password || destino.hash) return false;
+  for (let e = control; e; e = e.parentElement) {
+    const estilo = getComputedStyle(e);
+    if (globalThis.ocultoEnMarcado(e) || e.matches(":disabled,.disabled,[aria-disabled=true]") ||
+        estilo.opacity === "0" || estilo.visibility !== "visible" || estilo.pointerEvents === "none") return false;
+  }
+  const rect = control.getBoundingClientRect();
+  return rect.width > 1 && rect.height > 1;
+};
